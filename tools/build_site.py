@@ -71,18 +71,27 @@ PATCHES = [
     # and save the result. Only where both signed the same step does the saved version stay, and the app says so.
     ('rsApply(list, opts) {\n',
      (ROOT / 'tools/merge.js').read_text('utf-8').replace('\n},\n', '\n}\n') + 'rsApply(list, opts) {\nconst mixed = this.rsMixed = {}; let clash = []; let notes = [];\n'),
+    # A batch record goes together with the lots, equipment and deviations that were saved with its steps.
     ('list.forEach((d) => { if (!d || !d.id) return; if (d.gone) delete this.rsDocs[d.id];',
+     'const linked = this.rsMixLinked(list, dirty, o.refused || []); clash = linked.clash; notes = linked.notes;\n'
      'list.forEach((d) => { if (!d || !d.id) return; '
+     'if (linked.docs[d.id] !== undefined) { mixed[d.id] = 1; this.rsDocs[d.id] = d; this.rsSent[d.id] = d.j; keys[d.k] = 1; return; } '
      'if ([\'lfRecs\', \'lbBook\', \'fdLogs\'].indexOf(d.k) >= 0 && d.t === \'R\' && dirty[d.id] && !d.gone && !d.del && this.rsSent[d.id] !== undefined && (o.refused || []).indexOf(d.id) < 0) { '
      'const x = this.rsMix(d.k, this.rsSent[d.id], dirty[d.id].j, d.j); if (x) { mixed[d.id] = 1; clash = clash.concat(x.clash); notes = notes.concat(x.notes); this.rsDocs[d.id] = d; this.rsSent[d.id] = d.j; keys[d.k] = 1; '
      'if (x.j === d.j) delete dirty[d.id]; else { dirty[d.id] = Object.assign({}, dirty[d.id], { j: x.j }); if (this.rsBusy) this.rsAgain = true; else this.rsDirty(); } return; } } '
      'if (d.gone) delete this.rsDocs[d.id];'),
+    ('const patch = {}; let audit = null;\nObject.keys(keys)',
+     'Object.keys(linked.docs).forEach((id) => { const j = linked.docs[id]; const k = id.split(\'~\')[1]; keys[k] = 1; if (j === null || j === this.rsSent[id]) delete dirty[id]; else dirty[id] = Object.assign({ id, k, t: \'R\' }, dirty[id], { j }); if (this.rsBusy) this.rsAgain = true; else this.rsDirty(); });\n'
+     'const patch = {}; let audit = null;\nObject.keys(keys)'),
+    ("if (audit) this.auditLive = audit;\nif (Object.keys(patch).length)", "if (linked.next) patch.dvNext = linked.next;\nif (audit) this.auditLive = audit;\nif (Object.keys(patch).length)"),
     ('else if (audit) this.stOrig({ stTick: (this.state.stTick || 0) + 1 });\nreturn Object.keys(patch).length',
      'else if (audit) this.stOrig({ stTick: (this.state.stTick || 0) + 1 });\n'
      'this.rsNote = (clash.length ? \'Someone else recorded the same step at the same moment: \' + clash.join(\'; \') + \'. Their entry is kept. Look at it, and repeat yours if it is still needed. \' : \'\') + notes.join(\' \'); if (this.rsNote) this.rsTell(this.rsNote);\n'
      'return Object.keys(patch).length'),
-    ('this.rsApply(res.conflicts, { force: true });', 'this.rsApply(res.conflicts, { force: true, refused: (res.refused || []).map((x) => x.id) }); res.conflicts = res.conflicts.filter((d) => !this.rsMixed[d.id]);'),
+    ('this.rsApply(res.conflicts, { force: true });', 'this.rsApply(res.conflicts, { force: true, refused: (res.refused || []).map((x) => x.id) }); res.conflicts = res.conflicts.filter((d) => !this.rsMixed[d.id]); if ((res.held || []).length) this.rsAgain = true;'),
     ("else this.stStatus('Saved, except ' + res.conflicts.length", "else if (res.conflicts.length) this.stStatus('Saved, except ' + res.conflicts.length"),
+    ('const out = { docs: [], conflicts: [], refused: [] }; for (const gr of groups)', 'const out = { docs: [], conflicts: [], refused: [], held: [] }; for (const gr of groups)'),
+    ('out.refused = out.refused.concat(j.refused || []); }', 'out.refused = out.refused.concat(j.refused || []); out.held = out.held.concat(j.held || []); }'),
     # An answer that was on its way while a newer version was saved is out of date.
     ('filter((d) => (this.rsDocs[d.id] || {}).v !== d.v)', 'filter((d) => !((this.rsDocs[d.id] || {}).v >= d.v))'),
 ]

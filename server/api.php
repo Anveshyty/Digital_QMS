@@ -314,6 +314,7 @@ function save(PDO $db, array $docs, array $user, ?string $ip): array
     $saved = [];
     $conflicts = [];
     $refused = [];
+    $held = [];
     $old = array_column($docs, null, 'id')[STOPS] ?? null;
     if ($old && !$old['del']) {
         // From a tab opened before the notes had their own rows: add this person's new ones, and leave the others as they are.
@@ -327,7 +328,7 @@ function save(PDO $db, array $docs, array $user, ?string $ip): array
         $saved[] = ['j' => $old['j'], 'del' => false] + ($row ? rowToDoc($row) : $old + ['v' => 0, 'at' => 0, 'by' => '', 'seq' => 0]);
     }
     // Signatures first, then training and equipment: the records saved with them depend on them. Removals last.
-    $rank = fn($d) => $d['del'] ? 4 : ['alSigLog' => 0, 'trRecs' => 1, 'eqStd' => 1, 'eqList' => 2, 'bpEqSt' => 2, 'liRec' => 2][$d['k']] ?? 3;
+    $rank = fn($d) => $d['del'] ? 5 : ['alSigLog' => 0, 'trRecs' => 1, 'eqStd' => 1, 'eqList' => 2, 'bpEqSt' => 2, 'liRec' => 2, 'bpLots' => 4][$d['k']] ?? 3;
     usort($docs, fn($a, $b) => $rank($a) <=> $rank($b));
     $blocked = [];
     $db->beginTransaction();
@@ -338,6 +339,12 @@ function save(PDO $db, array $docs, array $user, ?string $ip): array
         $rules = $user['login'][0] === '(' ? null : new Rules($db, $user); // '(' is this server itself
         $rules?->begin($docs);
         $isStale = fn(array $d, ?array $cur) => $cur && ((int) $cur['version'] !== (int) $d['base'] || ($cur['kind'] === 'L' && ($cur['body'] !== $d['j'] || $d['del'])));
+        // A step of a batch record, its material, equipment and deviation are one entry: when someone else changed one of
+        // them, none is saved, and the app puts both entries together and sends them again.
+        $linked = fn(array $d) => !$d['del'] && (in_array($d['k'], ['bpBatch', 'bpLots', 'bpEqSt'], true) && $d['t'] === 'R' || $d['id'] === 'V~dvNext'
+            || ($d['k'] === 'dvRecs' && $d['t'] === 'R' && !$d['base'] && !empty((json_decode($d['j'], true) ?: [])['bp'])));
+        $entry = array_filter($docs, fn($d) => $d['k'] === 'bpBatch' && $d['t'] === 'R' && !$d['del'] && $d['base']) ? array_filter($docs, $linked) : [];
+        $hold = (bool) array_filter($entry, fn($d) => $isStale($d, findRow($db, $d['id'])));
         foreach ($docs as $d) {
             if ($rules?->converts($d['k']) && !array_key_exists($d['k'], $blocked)) {
                 $blocked[$d['k']] = whyNotAll($db, $rules, array_filter($docs, fn($x) => $x['k'] === $d['k']), $isStale);
@@ -346,6 +353,10 @@ function save(PDO $db, array $docs, array $user, ?string $ip): array
             $stale = $isStale($d, $cur);
             if ($stale) {
                 $conflicts[] = rowToDoc($cur);
+                continue;
+            }
+            if ($entry && $linked($d) && ($hold || $d['k'] === 'bpLots' && array_filter($refused, fn($x) => str_starts_with($x['id'], 'R~bpBatch~')))) {
+                $held[] = $d['id'];
                 continue;
             }
             $json = $d['j'];
@@ -388,7 +399,7 @@ function save(PDO $db, array $docs, array $user, ?string $ip): array
         $db->rollBack();
         throw $e;
     }
-    return ['seq' => $seq, 'docs' => $saved, 'conflicts' => $conflicts, 'refused' => $refused];
+    return ['seq' => $seq, 'docs' => $saved, 'conflicts' => $conflicts, 'refused' => $refused, 'held' => $held];
 }
 
 /** Why the rows of one collection cannot all be saved, or null. */
