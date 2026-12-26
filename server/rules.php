@@ -24,6 +24,8 @@ final class Rules
     /** Stamps that only one permission may give, by the field or the object it is in. */
     private const NEEDS = ['qa' => 'approveQa', 'qaBy' => 'approveQa', 'qaApprover' => 'approveQa', 'smBy' => 'smReview',
         'smApprover' => 'smReview', 'dh' => 'approveDept'];
+    /** Permissions that approve something, as in the app. */
+    private const APPROVALS = ['approveDept', 'extend', 'classify', 'approveQa', 'smReview', 'retest', 'retro', 'effective', 'supplier', 'close', 'gate', 'ipRelease', 'sae'];
     /** Records whose author and reviewer cannot give the QA approval, and those whose author cannot review them either. */
     private const SEPARATE_QA = ['lbRec', 'bpMbr', 'csW', 'cbProt', 'cbLib', 'mfProt', 'mdBom', 'mdTypes', 'vtTpls', 'fdFmts', 'schPlans', 'schRep', 'epRecs', 'jds'];
     private const SEPARATE_REVIEW = ['lbRec', 'bpMbr', 'cbProt', 'mfProt', 'mdBom'];
@@ -34,6 +36,10 @@ final class Rules
     private array $users = []; // name => account
     private array $perms = []; // role => permissions
     private bool $superadmin;
+    private Workflow $workflow;
+    /** Collections that this save turns from one row per record into one row for all, or back => their records before it. */
+    private array $converted = [];
+    private array $rowsKept = []; // of those: the records that are in this save
     /** The last document came from a restored backup or a starter pack: other people's names in it were not checked. */
     public bool $restored = false;
 
@@ -48,6 +54,37 @@ final class Rules
             }
         }
         $this->superadmin = $this->has($user['roles'], 'superadmin');
+        $this->workflow = new Workflow($db, $this->users, fn($name, $permission) => $this->has($this->users[$name]['roles'] ?? [], $permission),
+            fn($name) => $name === $user['name'] || $this->signedRecently($name), $user['name']);
+    }
+
+    /**
+     * The app keeps one row per record while every ID in a collection is unique. The second version of a record ends that:
+     * the whole collection moves into one row, and the others are removed in the same save. That is not new work, and not
+     * a removal, so the records are compared with what they were, and either all of the rows are saved or none.
+     */
+    public function begin(array $docs): void
+    {
+        $kinds = [];
+        foreach ($docs as $d) {
+            if (!$d['del'] && in_array($d['t'], ['R', 'V'], true)) {
+                $kinds[$d['k']][$d['t']] = true;
+                if ($d['t'] === 'R') {
+                    $this->rowsKept[$d['k']][] = json_decode($d['j'], true);
+                }
+            }
+        }
+        foreach ($kinds as $k => $new) {
+            $other = isset($new['V']) ? 'R' : 'V';
+            if (run($this->db, 'SELECT EXISTS (SELECT 1 FROM record_store WHERE coll = ? AND kind = ? AND deleted = 0)', [$k, $other])->fetchColumn()) {
+                $this->converted[$k] = savedRecords($this->db, $k);
+            }
+        }
+    }
+
+    public function converts(string $coll): bool
+    {
+        return isset($this->converted[$coll]);
     }
 
     public function has(array $roles, string $permission): bool
@@ -90,10 +127,66 @@ final class Rules
             return; // file content
         }
         if ($d['del']) {
+            if ($this->converts($k)) {
+                if ($d['t'] === 'V') {
+                    $this->records($k, $this->converted[$k], $this->rowsKept[$k] ?? [], true);
+                }
+                return;
+            }
+            $this->need($k !== 'trRecs' || $cur === null || (bool) $cur['deleted'] || $this->restores(), 'Training records are withdrawn, not removed.');
             $this->need($cur === null || (bool) $cur['deleted'] || $this->signedRecently(null), 'Removing a record needs an electronic signature.');
             return;
         }
-        $this->record($k, $cur && !$cur['deleted'] ? json_decode($cur['body'], true) : null, json_decode($d['j'], true));
+        $old = $cur && !$cur['deleted'] ? json_decode($cur['body'], true) : null;
+        $new = json_decode($d['j'], true);
+        if ($k === 'ctEnr' && $old !== null && $old !== $new && !$this->superadmin) {
+            $this->need(!($late = $this->workflow->overdue($this->user['name'])), (string) $late); // counts of enrolled subjects, without names
+        }
+        if ($d['t'] === 'R' && is_array($new)) {
+            if ($old === null && $this->converts($k)) {
+                $this->records($k, $this->converted[$k], [$new], false);
+            } else {
+                $this->record($k, $old, $new);
+            }
+        } elseif ($d['t'] === 'V' && $this->areRecords($new) && ($old === null || $this->areRecords($old))) {
+            $this->records($k, $old ?? $this->converted[$k] ?? [], $new, true);
+        } else {
+            $this->record($k, $old, $new);
+        }
+    }
+
+    private function areRecords(mixed $v): bool
+    {
+        return is_array($v) && array_is_list($v) && !array_filter($v, fn($r) => !is_array($r) || !is_scalar($r['id'] ?? $r['num'] ?? $r['code'] ?? null));
+    }
+
+    /** A whole collection in one row: each record is compared with its earlier self. */
+    private function records(string $coll, array $old, array $new, bool $whole): void
+    {
+        $key = fn(array $r) => json_encode([$r['id'] ?? $r['num'] ?? $r['code'] ?? null, $r['ver'] ?? null, $r['mat'] ?? null, $r['type'] ?? null]);
+        $before = [];
+        foreach ($old as $r) {
+            $before[$key($r)][] = $r;
+        }
+        $changed = [];
+        foreach ($new as $r) {
+            $i = array_search($r, $before[$key($r)] ?? [], true);
+            if ($i === false) {
+                $changed[] = $r;
+            } else {
+                unset($before[$key($r)][$i]);
+            }
+        }
+        foreach ($changed as $r) {
+            $same = $before[$key($r)] ?? []; // two people can get the same number at the same moment: then the author tells the records apart
+            usort($same, fn($x, $y) => (($y['by'] ?? null) === ($r['by'] ?? null)) <=> (($x['by'] ?? null) === ($r['by'] ?? null)));
+            $this->record($coll, array_shift($same), $r);
+            $before[$key($r)] = $same;
+        }
+        foreach ($whole ? array_merge(...array_values($before)) : [] as $r) {
+            $this->need($coll !== 'trRecs' || $this->restores(), 'Training records are withdrawn, not removed.');
+            $this->need($this->workflow->isFresh($coll, $r) || $this->signedRecently(null), 'Removing a record needs an electronic signature.');
+        }
     }
 
     private function need(bool $ok, string $why): void
@@ -146,6 +239,13 @@ final class Rules
         }
         if (!$this->restored && is_array($new) && ($new['status'] ?? '') !== 'Rejected') {
             $this->separate($coll, is_array($old) ? $old : [], $new);
+        }
+        if (is_array($new) && !array_is_list($new)) {
+            $old = is_array($old) ? $old : null;
+            $why = $this->restored ? null : $this->workflow->history($coll, $old, $new) ?? $this->workflow->step($coll, $old, $new);
+            $this->need($why === null || $this->restores(), (string) $why);
+            $late = $this->restored ? null : $this->workflow->training($coll, $old, $new);
+            $this->need($late === null, (string) $late);
         }
     }
 
@@ -240,6 +340,7 @@ final class Rules
         $this->need(strtolower((string) ($new['login'] ?? '')) === $d['r'] && $d['id'] === 'R~rmUsers~' . encodeId((string) $d['r']), 'The account does not match its login ID.');
         $twin = $this->users[$new['name'] ?? ''] ?? null;
         $this->need(!$twin || strtolower((string) $twin['login']) === $d['r'], 'Another account has this name. Signatures are recorded by name.');
+        $this->need($d['del'] || !($late = $this->accessTraining($old, $new)), (string) ($late ?? ''));
         $samePassword = keepsPassword($old, $new);
         if ($d['r'] === $this->user['login'] && $samePassword && !$d['del']) {
             foreach (['mustChange', 'pwSet', 'tmpUntil'] as $field) {
@@ -259,5 +360,20 @@ final class Rules
         foreach (['name', 'login', 'roles', 'active', 'dept', 'emp', 'join', 'kind'] as $field) {
             $this->need(($new[$field] ?? null) === ($old[$field] ?? null), 'Nobody can change their own access.');
         }
+    }
+
+    /** Nobody gets a role that does or approves GMP work, or gets it back, while their training is overdue. */
+    private function accessTraining(array $old, array $new): ?string
+    {
+        if (!$old || empty($new['active'])) {
+            return null;
+        }
+        $roles = empty($old['active']) ? ($new['roles'] ?? []) : array_diff($new['roles'] ?? [], $old['roles'] ?? []);
+        foreach (array_merge(self::APPROVALS, ['review', 'execute']) as $permission) {
+            if ($this->has($roles, $permission) && ($late = $this->workflow->overdue((string) ($new['name'] ?? '')))) {
+                return "A role that reviews, executes or approves needs current training. $late";
+            }
+        }
+        return null;
     }
 }

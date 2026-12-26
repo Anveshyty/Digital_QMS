@@ -11,6 +11,7 @@
 declare(strict_types=1);
 
 require __DIR__ . '/rules.php';
+require __DIR__ . '/workflow.php';
 
 const SESSION_HOURS = 8;
 const MAX_FAILS = 5;          // per login ID, then locked for LOCK_MINUTES
@@ -262,23 +263,33 @@ function save(PDO $db, array $docs, array $user, ?string $ip): array
     $saved = [];
     $conflicts = [];
     $refused = [];
-    // Signatures first: the records saved with them depend on them.
-    usort($docs, fn($a, $b) => ($b['k'] === 'alSigLog') <=> ($a['k'] === 'alSigLog'));
+    // Signatures first, then training: the records saved with them depend on them. Removals last.
+    $rank = fn($d) => ['alSigLog' => 0, 'trRecs' => 1][$d['k']] ?? ($d['del'] ? 3 : 2);
+    usort($docs, fn($a, $b) => $rank($a) <=> $rank($b));
+    $blocked = [];
     $db->beginTransaction();
     try {
         // Locking the counter makes writers take turns, so sequence numbers become visible in order.
         $seq = (int) $db->query("SELECT value FROM store_meta WHERE name = 'seq' FOR UPDATE")->fetchColumn();
         $at = gmdate('Y-m-d H:i:s.') . sprintf('%03d', (int) (microtime(true) * 1000) % 1000);
         $rules = $user['login'][0] === '(' ? null : new Rules($db, $user); // '(' is this server itself
+        $rules?->begin($docs);
+        $isStale = fn(array $d, ?array $cur) => $cur && ((int) $cur['version'] !== (int) $d['base'] || ($cur['kind'] === 'L' && ($cur['body'] !== $d['j'] || $d['del'])));
         foreach ($docs as $d) {
+            if ($rules?->converts($d['k']) && !array_key_exists($d['k'], $blocked)) {
+                $blocked[$d['k']] = whyNotAll($db, $rules, array_filter($docs, fn($x) => $x['k'] === $d['k']), $isStale);
+            }
             $cur = findRow($db, $d['id']);
-            $stale = $cur && ((int) $cur['version'] !== (int) $d['base'] || ($cur['kind'] === 'L' && ($cur['body'] !== $d['j'] || $d['del'])));
+            $stale = $isStale($d, $cur);
             if ($stale) {
                 $conflicts[] = rowToDoc($cur);
                 continue;
             }
             $json = $d['j'];
             try {
+                if (isset($blocked[$d['k']])) {
+                    throw new Refused($blocked[$d['k']]);
+                }
                 $rules?->check($d, $cur);
                 if ($rules && $d['k'] === 'rmUsers' && $d['t'] === 'R') {
                     $json = storePassword($db, $user, $json, $cur);
@@ -315,6 +326,35 @@ function save(PDO $db, array $docs, array $user, ?string $ip): array
         throw $e;
     }
     return ['seq' => $seq, 'docs' => $saved, 'conflicts' => $conflicts, 'refused' => $refused];
+}
+
+/** Why the rows of one collection cannot all be saved, or null. */
+function whyNotAll(PDO $db, Rules $rules, array $docs, Closure $isStale): ?string
+{
+    foreach ($docs as $d) {
+        if ($isStale($d, findRow($db, $d['id']))) {
+            return 'Someone else changed these records at the same time. Do it again.';
+        }
+    }
+    foreach ($docs as $d) {
+        try {
+            $rules->check($d, findRow($db, $d['id']));
+        } catch (Refused $e) {
+            return $e->getMessage();
+        }
+    }
+    return null;
+}
+
+/** The records of a collection, however they are stored. */
+function savedRecords(PDO $db, string $coll): array
+{
+    $out = [];
+    foreach (run($db, "SELECT kind, body FROM record_store WHERE coll = ? AND kind IN ('R', 'V') AND deleted = 0 ORDER BY seq", [$coll]) as $r) {
+        $v = json_decode($r['body'], true);
+        $out = array_merge($out, $r['kind'] === 'R' ? [$v] : (is_array($v) && array_is_list($v) ? array_values(array_filter($v, 'is_array')) : []));
+    }
+    return $out;
 }
 
 function checkDoc(mixed $d): array

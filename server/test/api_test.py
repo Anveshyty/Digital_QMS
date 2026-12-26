@@ -4,6 +4,7 @@
     python3 server/test/api_test.py http://localhost:8099 path/to/eqms-first-password.txt
 """
 import concurrent.futures
+import datetime
 import hashlib
 import json
 import re
@@ -88,9 +89,9 @@ body = json.dumps(text, ensure_ascii=False, separators=(',', ':'))
 ok(saved(put(ann, doc('R', 'dvRecs', 'DEV-1', body))), 'a user saves a record')
 back = next(d for d in call('GET', '/docs?since=0', token=sa)[1]['docs'] if d['id'] == 'R~dvRecs~DEV-1')
 ok(back['j'] == body and back['by'] == 'Ann' and back['v'] == 1, 'another user reads it back unchanged, with the writer and version')
-ok(saved(put(ann, doc('R', 'dvRecs', 'DEV-1', {**text, 'status': 'Review'}, 1))), 'an update is saved')
+ok(saved(put(ann, doc('R', 'dvRecs', 'DEV-1', {**text, 'status': 'Initial approval'}, 1))), 'an update is saved')
 stale = put(sa, doc('R', 'dvRecs', 'DEV-1', {**text, 'status': 'Closed'}, 1))
-ok(refused(stale) and json.loads(stale[1]['conflicts'][0]['j'])['status'] == 'Review', 'a change based on an old version is refused and the newer one returned')
+ok(refused(stale) and json.loads(stale[1]['conflicts'][0]['j'])['status'] == 'Initial approval', 'a change based on an old version is refused and the newer one returned')
 put(ann, doc('L', '_audit', 'a1', {'action': 'Created'}))
 ok(refused(put(sa, doc('L', '_audit', 'a1', {'action': 'Edited'}, 1))), 'an audit entry cannot be changed')
 ok(refused(put(sa, doc('L', '_audit', 'a1', {'action': 'Created'}, 1, **{'del': True}))), 'an audit entry cannot be deleted')
@@ -142,24 +143,37 @@ ok(saved(put(val, doc('V', 'uiPref', None, {'x': 1}))), 'a viewer keeps personal
 ok(refused(put(ann, doc('V', 'nmScheme', None, {'x': 1}))), 'a user without the permission cannot change the numbering')
 ok('signature' in why(put(ike, doc('R', 'dvRecs', 'DEV-1', text, 2, **{'del': True}))), 'removing a record needs a signature')
 
-lb = {'id': 'LB-1', 'ver': '1.0', 'status': 'QA approval', 'by': 'Ann', 'qa': '', 'hist': [{'who': 'Ann', 'text': 'Drafted'}]}
+lb = {'id': 'LB-1', 'ver': '1.0', 'status': 'Draft', 'by': 'Ann', 'qa': '', 'hist': [{'who': 'Ann', 'text': 'Drafted'}]}
 ok(saved(put(ann, doc('R', 'cbProt', 'LB-1', lb))), 'an author saves a draft')
+
+
+def walk(token, coll, record, *states, base=1):
+    """Takes a record through its states, one save each."""
+    for i, state in enumerate(states):
+        answer = put(token, doc('R', coll, record['id'], {**record, 'status': state}, base + i))
+        if not saved(answer):
+            print('     walk:', record['id'], state, why(answer))
+            return False
+    return True
+
+
+ok(walk(ann, 'cbProt', lb, 'Review', 'QA approval'), 'the record goes to review and to QA approval')
 good = {**lb, 'status': 'Effective', 'qa': 'Quinn', 'hist': lb['hist'] + [{'who': 'Quinn', 'text': 'Approved'}]}
-ok('Quinn' in why(put(ann, doc('R', 'cbProt', 'LB-1', good, 1))), "a user cannot approve in someone else's name")
-ok('permission' in why(put(ann, doc('R', 'cbProt', 'LB-1', {**good, 'qa': 'Ann', 'hist': lb['hist']}, 1))), 'a user without the QA permission cannot give the QA approval')
-ok('signature' in why(put(ike, doc('R', 'cbProt', 'LB-1', {**lb, 'status': 'Effective'}, 1))), 'a record cannot be made effective without a signature')
-ok('signature' in why(put(quinn, doc('R', 'cbProt', 'LB-1', good, 1))), 'a QA approver must sign, too')
-ok(sign(quinn, 'Quinn', 'wrong') == 401 and refused(put(quinn, doc('R', 'cbProt', 'LB-1', good, 1))), 'a wrong password does not sign')
+ok('Quinn' in why(put(ann, doc('R', 'cbProt', 'LB-1', good, 3))), "a user cannot approve in someone else's name")
+ok('permission' in why(put(ann, doc('R', 'cbProt', 'LB-1', {**good, 'qa': 'Ann', 'hist': lb['hist']}, 3))), 'a user without the QA permission cannot give the QA approval')
+ok('signature' in why(put(ike, doc('R', 'cbProt', 'LB-1', {**lb, 'status': 'Effective'}, 3))), 'a record cannot be made effective without a signature')
+ok('signature' in why(put(quinn, doc('R', 'cbProt', 'LB-1', good, 3))), 'a QA approver must sign, too')
+ok(sign(quinn, 'Quinn', 'wrong') == 401 and refused(put(quinn, doc('R', 'cbProt', 'LB-1', good, 3))), 'a wrong password does not sign')
 ok(refused(put(quinn, log('Quinn', 1))), 'a signature cannot be written to the log without a password check')
-ok(sign(quinn, 'Quinn', 'Pass#Word1') == 200 and refused(put(ike, doc('R', 'cbProt', 'LB-1', good, 1))), "a signature does not work in someone else's session")
-ok(saved(put(quinn, doc('R', 'cbProt', 'LB-1', good, 1), log('Quinn', 2))), 'after signing, the approval and its log entry are saved')
+ok(sign(quinn, 'Quinn', 'Pass#Word1') == 200 and refused(put(ike, doc('R', 'cbProt', 'LB-1', good, 3))), "a signature does not work in someone else's session")
+ok(saved(put(quinn, doc('R', 'cbProt', 'LB-1', good, 3), log('Quinn', 2))), 'after signing, the approval and its log entry are saved')
 ok(refused(put(quinn, log('Quinn', 3))), 'one password check gives one signature')
 ok(refused(put(quinn, doc('L', 'alSigLog', '2', {'kind': 'Signed', 'who': 'Quinn', 'text': 'x'}, 1))), 'a signature in the log cannot be changed')
 own = {**lb, 'id': 'LB-2', 'by': 'Quinn', 'hist': []}
-ok(saved(put(quinn, doc('R', 'cbProt', 'LB-2', own))) and 'author' in why(put(quinn, doc('R', 'cbProt', 'LB-2', {**own, 'status': 'Effective', 'qa': 'Quinn'}, 1))), 'an author cannot approve their own record')
-ok('permission' in why(put(dee, doc('R', 'jds', 'JD-1', {'id': 'JD-1', 'prep': 'Ann', 'qa': 'Dee'}))), 'a department approver cannot give the QA approval')
-ok(sign(dee, 'Dee', 'Pass#Word1') == 200 and saved(put(dee, doc('R', 'jds', 'JD-1', {'id': 'JD-1', 'prep': 'Ann', 'dh': 'Dee'}))), 'but signs for the department')
-ok(sign(ike, 'Quinn', 'Pass#Word1') == 200 and saved(put(ike, doc('R', 'bpBatch', 'B-1', {'id': 'B-1', 'steps': [{'done': {'by': 'Ike', 'ver': {'by': 'Quinn'}}}]}))), 'a second person signs at the same screen')
+ok(saved(put(quinn, doc('R', 'cbProt', 'LB-2', own))) and walk(quinn, 'cbProt', own, 'Review', 'QA approval') and 'author' in why(put(quinn, doc('R', 'cbProt', 'LB-2', {**own, 'status': 'Effective', 'qa': 'Quinn'}, 3))), 'an author cannot approve their own record')
+ok('permission' in why(put(dee, doc('R', 'jds', 'JD-1', {'id': 'JD-1', 'status': 'Draft', 'prep': 'Ann', 'qa': 'Dee'}))), 'a department approver cannot give the QA approval')
+ok(sign(dee, 'Dee', 'Pass#Word1') == 200 and saved(put(dee, doc('R', 'jds', 'JD-1', {'id': 'JD-1', 'status': 'Draft', 'prep': 'Ann', 'dh': 'Dee'}))), 'but signs for the department')
+ok(sign(ike, 'Quinn', 'Pass#Word1') == 200 and saved(put(ike, doc('R', 'bpBatch', 'B-1', {'id': 'B-1', 'status': 'In progress', 'steps': [{'done': {'by': 'Ike', 'ver': {'by': 'Quinn'}}}]}))), 'a second person signs at the same screen')
 ok(refused(put(ann, doc('L', '_audit', 'f1', {'who': 'Quinn', 'action': 'Approved'}))), "an audit entry cannot carry someone else's name")
 ok(saved(put(ann, doc('L', 'alSigLog', 'x1', {'who': 'Ann', 'kind': 'Failed password'}))), 'a failed password is logged')
 tim = session('tim')
@@ -174,13 +188,144 @@ ok(refused(put(sa, doc('R', 'cbProt', 'LB-9', {**good, 'id': 'LB-9'}))), 'a supe
 ok(sign(sa, 'Superadmin' if account['name'] == 'Superadmin' else account['name'], 'Admin#Test2026') == 200 and saved(put(sa, doc('R', 'cbProt', 'LB-9', {**good, 'id': 'LB-9'}))), 'after signing, a backup can be restored')
 ok('permission' in why(put(sa, doc('R', 'cbProt', 'LB-10', {**good, 'id': 'LB-10', 'qa': account['name'], 'hist': []}))), 'a super administrator cannot give a QA approval')
 
+# ---- the order of the steps
+day = lambda n: (datetime.date.today() + datetime.timedelta(n)).strftime('%d %b %Y')
+ok(saved(put(sa, doc('R', 'rmRoles', 'exec', {'id': 'exec', 'perms': {'view': True, 'raise': True, 'execute': True, 'review': True, 'edit': True, 'train': True}}),
+             doc('R', 'rmRoles', 'boss', {'id': 'boss', 'perms': {'view': True, 'review': True, 'approveQa': True, 'docControl': True, 'trainMgmt': True}}),
+             *[doc('R', 'rmUsers', n, {**user(n, r), 'dept': 'Quality Assurance'}) for n, r in (('eli', 'exec'), ('ora', 'exec'), ('tom', 'exec'), ('bea', 'boss'), ('cal', 'boss'))])), 'more roles and accounts')
+eli, ora, tom, bea, cal = (session(n) for n in ('eli', 'ora', 'tom', 'bea', 'cal'))
+dev = {'id': 'DEV-7', 'status': 'Draft', 'by': 'Eli', 'hist': []}
+ok('starts as Draft' in why(put(eli, doc('R', 'dvRecs', 'DEV-7', {**dev, 'status': 'QA review'}))), 'a new record starts at the first step')
+ok(saved(put(eli, doc('R', 'dvRecs', 'DEV-7', dev))) and 'Next can be: Initial approval' in why(put(eli, doc('R', 'dvRecs', 'DEV-7', {**dev, 'status': 'QA review'}, 1))), 'a step cannot be skipped')
+ok(walk(eli, 'dvRecs', dev, 'Initial approval', 'QA review') and 'cannot go' in why(put(eli, doc('R', 'dvRecs', 'DEV-7', {**dev, 'status': 'Initial approval'}, 3))), 'nor taken back, except by a return')
+ok('cannot go' in why(put(eli, doc('R', 'dvRecs', 'DEV-7', {**dev, 'status': 'Whatever'}, 3))) and refused(put(eli, doc('R', 'dvRecs', 'DEV-7', {'id': 'DEV-7'}, 3))), 'nor replaced by an unknown state or by none')
+ok(sign(bea, 'Bea', 'Pass#Word1') == 200 and walk(bea, 'dvRecs', dev, 'Draft', 'Initial approval', 'QA review', 'Rejected', base=3) and 'final' in why(put(bea, doc('R', 'dvRecs', 'DEV-7', dev, 7))), 'a return works, and a rejected record is final')
+ok(saved(put(eli, doc('R', 'supMat', 'M-1', {'id': 'M-1', 'status': 'Active', 'ra': {'status': 'Not assessed'}}))) and
+   refused(put(bea, doc('R', 'supMat', 'M-1', {'id': 'M-1', 'status': 'Active', 'ra': {'status': 'Approved', 'qaBy': 'Bea'}}, 1))) and
+   saved(put(eli, doc('R', 'supMat', 'M-1', {'id': 'M-1', 'status': 'Active', 'ra': {'status': 'Pending QA approval'}}, 1))), 'a part of a record has its own steps')
+val_docs = {'id': 'VP-1', 'docs': {'urs': {'ver': '1.0', 'status': 'Draft'}}, 'prots': [{'id': 'IQ', 'pre': None, 'post': {'ver': '1.0', 'status': 'Draft'}}]}
+ok(saved(put(eli, doc('R', 'vpProj', 'VP-1', val_docs))) and refused(put(bea, doc('R', 'vpProj', 'VP-1', {**val_docs, 'docs': {'urs': {'ver': '1.0', 'status': 'Approved'}}}, 1))) and
+   refused(put(bea, doc('R', 'vpProj', 'VP-1', {**val_docs, 'prots': [{'id': 'IQ', 'post': {'ver': '1.0', 'status': 'Approved'}}]}, 1))) and
+   saved(put(eli, doc('R', 'vpProj', 'VP-1', {**val_docs, 'docs': {'urs': {'ver': '1.0', 'status': 'In review'}}}, 1))), 'so do the documents of a validation project')
+
+quick = {'id': 'MC-1', 'status': 'Logged', 'hist': [{'who': 'Eli', 'text': 'Logged'}]}
+ok(refused(put(eli, doc('R', 'mcRecs', 'MC-1', {**quick, 'status': 'Investigation'}))) and saved(put(eli, doc('R', 'mcRecs', 'MC-1', {**quick, 'status': 'Investigation', 'hist': quick['hist'] + [{'who': 'Eli', 'text': 'Triaged'}]}))),
+   'two quick steps with nothing to decide between them can be saved together')
+first = {'id': 'INV-1', 'status': 'Draft', 'by': 'Eli', 'hist': [{'who': 'Eli', 'text': 'Started'}, {'who': 'Eli', 'text': 'Saved'}]}
+ok(saved(put(eli, doc('R', 'invRecs', 'INV-1', first))) and 'someone else' in why(put(bea, doc('R', 'invRecs', 'INV-1', {**first, 'by': 'Bea', 'hist': [{'who': 'Bea', 'text': 'Started'}]}, 1))) and
+   'history' in why(put(eli, doc('R', 'invRecs', 'INV-1', {**first, 'hist': first['hist'][:1]}, 1))), 'a record with the same number does not replace the first one, and histories only grow')
+two = {'id': 'BR-0', 'ver': '1.0', 'status': 'Draft', 'by': 'Ann', 'hist': []}
+ok(saved(put(ann, doc('R', 'mfProt', 'BR-0', two))) and refused(put(ann, doc('R', 'mfProt', 'BR-0', {**two, 'status': 'QA approval', 'hist': [{'who': 'Ann'}, {'who': 'Ann'}]}, 1))), 'but a review cannot be passed that way')
+ok(walk(ann, 'mfProt', two, 'Review', 'QA approval') and sign(ann, 'Ann', 'Pass#Word1') == 200 and
+   'permission' in why(put(ann, doc('R', 'mfProt', 'BR-0', {**two, 'status': 'Effective'}, 3))) and 'permission' in why(put(ann, doc('R', 'mfProt', 'BR-0', {**two, 'status': 'Effective', 'hist': [{'who': 'Ann'}]}, 3))), 'nobody approves by leaving out who did it')
+
+# ---- a second version of a record moves its collection into one row
+v1 = {'id': 'BR-1', 'ver': '1.0', 'status': 'Draft', 'by': 'Eli', 'rev': '', 'qa': '', 'hist': [{'who': 'Eli', 'text': 'Drafted'}]}
+other = {**v1, 'id': 'BR-2'}
+ok(saved(put(eli, doc('R', 'bpMbr', 'BR-1', v1), doc('R', 'bpMbr', 'BR-2', other), doc('O', 'bpMbr', None, ['BR-1', 'BR-2']))) and walk(eli, 'bpMbr', v1, 'Review', 'QA approval') and
+   sign(bea, 'Bea', 'Pass#Word1') == 200 and walk(bea, 'bpMbr', {**v1, 'qa': 'Bea', 'hist': v1['hist'] + [{'who': 'Bea', 'text': 'Approved'}]}, 'Effective', base=3), 'a master record is made effective')
+v1 = {**v1, 'qa': 'Bea', 'status': 'Effective', 'hist': v1['hist'] + [{'who': 'Bea', 'text': 'Approved'}]}
+v2 = {**v1, 'ver': '2.0', 'status': 'Draft', 'by': 'Ora', 'qa': '', 'hist': [{'who': 'Ora', 'text': 'Revision started'}]}
+
+
+def convert(records, *bases):
+    gone = {'del': True}
+    return [doc('V', 'bpMbr', None, records), doc('R', 'bpMbr', 'BR-1', v1, bases[0], **gone), doc('R', 'bpMbr', 'BR-2', other, bases[1], **gone), doc('O', 'bpMbr', None, ['BR-1', 'BR-2'], 1, **gone)]
+
+
+def rows(coll):
+    return {d['id'] for d in call('GET', '/docs?since=0', token=sa)[1]['docs'] if d['k'] == coll and not d['del']}
+
+
+kept = rows('bpMbr')
+ok(sign(ora, 'Ora', 'Pass#Word1') == 200, 'the reviser signs, so that only the steps are in question')
+ok('starts as Draft' in why(put(ora, *convert([v1, other, {**v2, 'status': 'Effective'}], 4, 1))) and rows('bpMbr') == kept, 'a new version cannot start as effective, and then nothing is moved')
+ok('same time' in why(put(ora, *convert([v1, other, v2], 3, 1))) and rows('bpMbr') == kept, 'nor is anything moved over a newer change')
+ok('cannot go' in why(put(ora, *convert([v1, {**other, 'status': 'QA approval'}, v2], 4, 1))), 'other records cannot be changed on the way')
+ok(saved(put(ora, *convert([v1, other, v2], 4, 1))) and rows('bpMbr') == {'V~bpMbr'}, 'anyone who may work can start a second version, without signing for the first')
+ok('Next can be' in why(put(ora, doc('V', 'bpMbr', None, [v1, other, {**v2, 'status': 'Effective'}], 1))), 'the steps hold in one row, too')
+v2r = {**v2, 'status': 'Review'}
+ok(saved(put(ora, doc('V', 'bpMbr', None, [v1, other, v2r], 1))) and 'author' in why(put(ora, doc('V', 'bpMbr', None, [v1, other, {**v2r, 'status': 'QA approval', 'rev': 'Ora'}], 2))), 'and so does the review by another person')
+ok('signature' in why(put(tom, doc('V', 'bpMbr', None, [other, v2r], 2))), 'removing an effective version needs a signature')
+v2q = {**v2r, 'status': 'QA approval', 'rev': 'Eli'}
+ok(sign(eli, 'Eli', 'Pass#Word1') == 200 and saved(put(eli, doc('V', 'bpMbr', None, [v1, other, v2q], 2))) and sign(cal, 'Cal', 'Pass#Word1') == 200 and
+   saved(put(cal, doc('V', 'bpMbr', None, [{**v1, 'status': 'Superseded'}, other, {**v2q, 'status': 'Effective', 'qa': 'Cal'}], 3))), 'the new version becomes effective and supersedes the old one')
+
+# ---- training
+qual = {'id': 'TQ-1', 'person': 'Tom', 'mods': ['M-1'], 'months': 24, 'status': 'Pending QA approval', 'qualified': '', 'by': 'Bea', 'hist': []}
+quiz = {'id': 'QN-1', 'ver': '1.0', 'mod': 'M-1', 'pass': 80, 'status': 'Draft', 'author': 'Bea', 'qs': [], 'hist': []}
+ok(saved(put(bea, doc('R', 'trQuals', 'TQ-1', qual), doc('R', 'qns', 'QN-1', quiz))) and walk(bea, 'qns', quiz, 'In review', 'In approval') and sign(cal, 'Cal', 'Pass#Word1') == 200 and
+   walk(cal, 'qns', quiz, 'Effective', base=3) and walk(cal, 'trQuals', {**qual, 'qualified': day(0)}, 'Qualified'), 'a trainer and a questionnaire are approved')
+
+
+def training(n, person, kind, due, mod='M-1', trainer=''):
+    return {'id': n, 'person': person, 'kind': kind, 'mod': mod, 'trainer': trainer, 'due': due, 'step': 0, 'runs': 0, 'attempts': 0, 'score': None, 'done': '', 'by': 'Bea', 'hist': []}
+
+
+def next_step(record, who, **change):
+    return {**record, **change, 'hist': record['hist'] + [{'who': who, 'text': 'x'}]}
+
+
+t = training('TR-1', 'Eli', 'Initial on the job', day(5), trainer='Tom')
+tr = lambda r, base: doc('R', 'trRecs', r['id'], r, base)
+ok('none of its steps' in why(put(bea, tr({**t, 'step': 5, 'done': day(0)}, 0))) and saved(put(bea, tr(t, 0))), 'training is assigned with no step done')
+ok('one at a time' in why(put(tom, tr(next_step(t, 'Tom', step=5, done=day(0)), 1))), 'training cannot be completed in one go')
+ok('assigned trainer' in why(put(eli, tr(next_step(t, 'Eli', step=1), 1))) and 'does not say who' in why(put(eli, tr({**t, 'step': 1}, 1))), 'the trainee cannot do the steps of the trainer')
+t = next_step(t, 'Tom', step=1)
+ok(saved(put(tom, tr(t, 1))) and 'one at a time' in why(put(tom, tr(next_step(t, 'Tom', step=2), 2))), 'the supervised runs cannot be skipped')
+for run_no in (1, 2, 3):
+    t = next_step(t, 'Tom', runs=run_no, step=1 + (run_no == 3))
+    ok(saved(put(tom, tr(t, 1 + run_no))), f'supervised run {run_no} is logged')
+ok('score' in why(put(eli, tr(next_step(t, 'Eli', step=3, score=50, attempts=1), 5))), 'a failed assessment is not a pass')
+t = next_step(t, 'Eli', step=3, score=90, attempts=1)
+ok(saved(put(eli, tr(t, 5))), 'the trainee passes the assessment')
+t = next_step(t, 'Tom', step=4)
+ok(saved(put(tom, tr(t, 6))) and 'QA approver' in why(put(tom, tr(next_step(t, 'Tom', step=5, done=day(0)), 7))), 'the trainer signs off but cannot give the QA approval')
+t = next_step(t, 'Bea', step=5, done=day(0))
+ok(saved(put(bea, tr(t, 7))) and 'cannot be changed' in why(put(bea, tr(next_step(t, 'Bea', step=0, done=''), 8))), 'QA completes it, and it stays completed')
+
+late = training('TR-2', 'Ora', 'Document reading', day(-3), 'SOP-9 v1.0')
+batch = {'id': 'B-7', 'status': 'In progress', 'steps': [{'done': None}], 'hist': []}
+ok(saved(put(bea, tr(late, 0), doc('R', 'bpBatch', 'B-7', batch))), 'overdue training exists')
+ok('due of training' in why(put(bea, tr({**late, 'due': day(30)}, 1))) and sign(ora, 'Ora', 'Pass#Word1') == 200 and 'withdrawn, not removed' in why(put(ora, doc('R', 'trRecs', 'TR-2', late, 1, **{'del': True}))), 'its due date cannot be moved, nor the record removed')
+done_by = lambda who: {**batch, 'steps': [{'done': {'by': who}}]}
+ok('Ora has overdue training (TR-2' in why(put(ora, doc('R', 'bpBatch', 'B-7', done_by('Ora'), 1))), 'a person with overdue training cannot record a batch step')
+ok(sign(eli, 'Ora', 'Pass#Word1') == 200 and 'overdue' in why(put(eli, doc('R', 'bpBatch', 'B-7', done_by('Ora'), 1))), "nor at someone else's screen")
+ok('overdue' in why(put(ora, doc('R', 'lbBook', 'BK-1', {'id': 'BK-1', 'status': 'Active', 'entries': [{'by': 'Ora', 'corrects': ''}]}))), 'nor make a logbook entry')
+ok(saved(put(ora, doc('R', 'dvRecs', 'DEV-8', {**dev, 'id': 'DEV-8', 'by': 'Ora'}))), 'but can report a deviation')
+ok(saved(put(eli, doc('R', 'bpBatch', 'B-7', done_by('Eli'), 1))), 'a trained person records the step')
+ok('current training' in why(put(sa, doc('R', 'rmUsers', 'ora', {**user('ora', 'exec'), 'dept': 'Quality Assurance', 'roles': ['exec', 'boss']}, 1))), 'nobody with overdue training gets a role that approves')
+ok(saved(put(ora, tr(next_step(late, 'Ora', step=1, done=day(0)), 1))) and sign(ora, 'Ora', 'Pass#Word1') == 200 and saved(put(ora, doc('R', 'bpBatch', 'B-7', {**batch, 'steps': [{'done': {'by': 'Eli'}}, {'done': {'by': 'Ora'}}]}, 2))), 'after the training the work goes on')
+
+# ---- controlled documents
+stage = lambda name, role, sign_as: {'name': name, 'role': role, 'sign': sign_as}
+ok(saved(put(bea, doc('R', 'lcTypes', 'sop', {'id': 'sop', 'training': True, 'stages': [stage('Draft', 'Author', 'Authored'), stage('In review', 'Reviewer', 'Reviewed'), stage('In approval', 'QA approver', 'Approved'),
+    stage('Approved', 'System', 'None'), stage('Effective', 'System', 'None'), stage('Obsolete', 'System', 'None')]}))), 'a document type is set up')
+sop = {'num': 'SOP-1', 'ver': '1.0', 'typeId': 'sop', 'author': 'Eli', 'stage': 0, 'eff': '', 'obsolete': False, 'log': []}
+sop_doc = lambda r, base: doc('R', 'dcDocs', 'SOP-1_7c_1.0', r, base)
+move = lambda r, who, **change: {**r, **change, 'log': r['log'] + [{'who': who, 'text': 'x'}]}
+ok('starts as a draft' in why(put(eli, sop_doc({**sop, 'stage': 4}, 0))) and saved(put(eli, sop_doc(sop, 0))), 'a document starts as a draft')
+ok('next stage is In review' in why(put(eli, sop_doc(move(sop, 'Eli', stage=2), 1))) and refused(put(eli, sop_doc(move(sop, 'Eli', stage=4, eff=day(0)), 1))), 'its stages cannot be skipped')
+sop = move(sop, 'Eli', stage=1)
+ok(saved(put(eli, sop_doc(sop, 1))) and 'author' in why(put(eli, sop_doc(move(sop, 'Eli', stage=2), 2))), 'the author cannot review it')
+sop = move(sop, 'Ora', stage=2)
+ok(saved(put(ora, sop_doc(sop, 2))) and 'QA approver' in why(put(tom, sop_doc(move(sop, 'Tom', stage=3, apv={'by': 'Tom'}), 3))), 'the approval needs a QA approver')
+sop = move(sop, 'Bea', stage=3, apv={'on': day(0), 'by': 'Bea', 'grp': []})
+reading = training('TR-3', 'Tom', 'Document reading', day(14), 'SOP-1 v1.0')
+ok(saved(put(bea, sop_doc(sop, 3), tr(reading, 0))), 'it is approved, and training is assigned')
+released = move(sop, 'Cal', stage=4, eff=day(0), apv=None, effBy='Cal')
+ok('training is not complete: Tom' in why(put(cal, sop_doc(released, 4))), 'it is not effective before everyone has read it')
+ok(saved(put(tom, tr(next_step(reading, 'Tom', step=1, done=day(0)), 1))) and 'Document controller' in why(put(eli, sop_doc({**released, 'effBy': 'Eli', 'log': sop['log'] + [{'who': 'Eli'}]}, 4))) and
+   saved(put(cal, sop_doc(released, 4))), 'after that a document controller makes it effective')
+ok('new version' in why(put(cal, sop_doc(move(released, 'Cal', stage=0, eff=''), 5))), 'an effective document does not go back')
+
 ok(put(ann, doc('R', 'dvRecs', 'X', '{bad'))[0] == 400, 'invalid JSON is refused')
 ok(put(ann, {**doc('R', 'dvRecs', 'X', {}), 'k': 'rmUsers'})[0] == 400, 'a row whose ID and collection differ is refused')
 
 before = call('GET', '/docs?since=0', token=sa)[1]['seq']
 with concurrent.futures.ThreadPoolExecutor(8) as pool:
-    same = list(pool.map(lambda i: put(ann, doc('R', 'dvRecs', 'RACE', {'i': i})), range(16)))
-    many = list(pool.map(lambda i: put(ann, doc('R', 'dvRecs', f'P-{i}', {'i': i})), range(40)))
+    same = list(pool.map(lambda i: put(ann, doc('R', 'dvRecs', 'RACE', {'status': 'Draft', 'i': i})), range(16)))
+    many = list(pool.map(lambda i: put(ann, doc('R', 'dvRecs', f'P-{i}', {'status': 'Draft', 'i': i})), range(40)))
 ok(sum(map(bool, map(saved, same))) == 1 and sum(map(bool, map(refused, same))) == 15, 'of 16 simultaneous writes to one record, one is saved and 15 are told')
 ok(all(map(saved, many)) and call('GET', '/docs?since=0', token=sa)[1]['seq'] == before + 41, '40 simultaneous records are all saved, numbered without gaps')
 part = json.dumps({'data': 'x' * 192000})
