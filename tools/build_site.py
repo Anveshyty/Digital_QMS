@@ -61,6 +61,11 @@ PATCHES = [
     ("this.stStatus('Saved, except ' + res.conflicts.length",
      "if (res.refused && res.refused.length) this.rsTell('Not saved: ' + res.refused[0].reason + (res.refused.length > 1 ? ' (' + res.refused.length + ' records)' : '') + ' The saved version is shown.'); "
      "else this.stStatus('Saved, except ' + res.conflicts.length"),
+    # Lines stopped by a rule: one row per note, which is only added, so that two people stopped at the same time both keep
+    # theirs. The time tells equal notes of one person apart.
+    ('uaLog: 1, rmLog: 1, icRetLog: 1, nmCfgLog: 1 }', 'uaLog: 1, rmLog: 1, icRetLog: 1, nmCfgLog: 1, lbBlk: 1 }'),
+    ('lbBlk: (s.lbBlk || []).concat([{ when: today, book: sel.id, who: actor.name, kind, text: m }])',
+     'lbBlk: (this.state.lbBlk || []).concat([{ when: today, book: sel.id, who: actor.name, kind, text: m, at: new Date().toISOString() }])'),
 ]
 
 

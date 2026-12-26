@@ -1570,7 +1570,7 @@ sbNoPk() { return ["icRetLog", "lbRec", "lbBlk", "cbProt", "schHist", "rmLog", "
 
 // ================= RECORD STORE: every record its own row (version, time, user), behind the hosted link, the downloaded file and the production server =================
 rsMode() { try { if (window.EQMS_API) return 'api'; if (window.EQMS_SHARED) return 'hosted'; if (window.EQMS_FIXTURE || window.EQMS_NOLOCAL) return ''; return typeof indexedDB !== 'undefined' ? 'local' : ''; } catch (e) { return ''; } }
-rsLogs() { return { _audit: -1, alSigLog: 1, uaLog: 1, rmLog: 1, icRetLog: 1, nmCfgLog: 1 }; }
+rsLogs() { return { _audit: -1, alSigLog: 1, uaLog: 1, rmLog: 1, icRetLog: 1, nmCfgLog: 1, lbBlk: 1 }; }
 rsEnc(s) { return String(s).replace(/[^A-Za-z0-9._-]/g, (c) => '_' + c.charCodeAt(0).toString(16) + '_'); }
 rsJ(r) { const m = this.rsJC || (this.rsJC = new WeakMap()); let j = m.get(r); if (j === undefined) { j = JSON.stringify(r); m.set(r, j); } return j; }
 rsHash(s) { let a = 0x811c9dc5; let b = 0x01000193 ^ 0x5bd1e995; const t = String(s); for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a ^ c, 16777619) >>> 0; b = Math.imul(b ^ c, 2246822519) >>> 0; } return ('0000000' + a.toString(16)).slice(-8) + ('0000000' + b.toString(16)).slice(-8); }
@@ -4462,7 +4462,7 @@ const selRules = selRec ? (selRec.rules || []) : []; const selInter = selRec ? (
 const lastV = sel ? valid(sel)[valid(sel).length - 1] : null;
 const iOk = { prev: !lastV || lastV.status === 'Verified', oolv: !sel || !valid(sel).some((e) => e.flags.length && e.status === 'Entered'), miss: !sch || sch.missed === 0 };
 const iWhy = { prev: lastV ? 'Line ' + lastV.no + ' is not verified yet' : '', oolv: 'A flagged line is waiting for verification', miss: sch ? sch.missed + ' missed period' + (sch.missed === 1 ? '' : 's') + ' without a reason. Record it on the Schedule tab' : '' };
-const blockLog = (kind, m) => { this.setState({ lbMsg: 'Blocked. ' + m, lbOk: false, lbBlk: (s.lbBlk || []).concat([{ when: today, book: sel.id, who: actor.name, kind, text: m }]) }); };
+const blockLog = (kind, m) => { this.setState({ lbMsg: 'Blocked. ' + m, lbOk: false, lbBlk: (this.state.lbBlk || []).concat([{ when: today, book: sel.id, who: actor.name, kind, text: m, at: new Date().toISOString() }]) }); };
 const EV = evVals();
 const SIGPW = 'Sign@2026';
 const sigNow = () => { const d = new Date(); return today + ' ' + ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); };

@@ -526,6 +526,12 @@ ok(pv(nv, 0) == 'saved' and 'above the action level' in pv(at('L155', ini=readin
 ok(pv(at('L141', ini=reading(3600, 5, 'Within')), 1) == 'saved' and 'keeps the first reading' in pv(at('L141', ini=reading(3700, 5, 'Within')), 2) and 'Every location' in pv({**at('L141', ini=reading(3600, 5, 'Within')), 'status': 'Data exported'}, 2), 'a reading is corrected with a reason, and the data exported when complete')
 ok('not removed' in why(put(eli, {**lf(nv, 2), 'del': True})), 'and the record is not removed')
 
+# lines stopped by a rule: one row per note, also from a tab opened before that
+stop = lambda who, text: {'when': day(0), 'book': 'BK-T', 'who': who, 'kind': 'Rule', 'text': text}
+stops = lambda: sorted(json.loads(d['j'])['text'] for d in call('GET', '/docs?since=0', token=sa)[1]['docs'] if d['k'] == 'lbBlk' and d['t'] == 'L')
+ok(saved(put(eli, doc('V', 'lbBlk', '', [stop('Eli', 'a')]))) and saved(put(ora, doc('V', 'lbBlk', '', [stop('Ora', 'b')]))) and saved(put(eli, doc('V', 'lbBlk', '', [stop('Eli', 'a'), stop('Ora', 'x'), stop('Eli', 'a'), stop('Eli', 'c µ')]))), 'old tabs still save their stopped lines')
+ok(stops() == ['a', 'a', 'b', 'c µ'], "each keeps its own notes, and nobody writes someone else's")
+
 ok(put(ann, doc('R', 'dvRecs', 'X', '{bad'))[0] == 400, 'invalid JSON is refused')
 ok(put(ann, {**doc('R', 'dvRecs', 'X', {}), 'k': 'rmUsers'})[0] == 400, 'a row whose ID and collection differ is refused')
 

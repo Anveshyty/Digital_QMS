@@ -20,7 +20,8 @@ const MAX_FAILS = 5;          // per login ID, then locked for LOCK_MINUTES
 const MAX_FAILS_IP = 30;      // per address in the same time
 const LOCK_MINUTES = 15;
 const MAX_BODY = 26214400;
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
+const STOPS = 'V~lbBlk'; // where the lines stopped by a rule were kept until version 3
 const PASSWORD_KEPT = 'server'; // stands for the password hash in every answer, and in a save that does not change it
 
 final class ApiError extends Exception
@@ -117,6 +118,7 @@ function install(PDO $db): void
         doc_id VARCHAR(450) CHARACTER SET ascii COLLATE ascii_bin NULL, KEY ix_token (token_hash, signer_name, used_at)) $opts");
     $db->exec("INSERT IGNORE INTO store_meta (name, value) VALUES ('seq', 0)");
     strengthenPasswords($db);
+    splitStops($db);
 
     if (!hasUsers($db)) {
         createSuperadmin($db);
@@ -138,6 +140,53 @@ function strengthenPasswords(PDO $db): void
             }
         }
     }
+}
+
+/** The lines stopped by a rule were kept as one list, in which a note was lost when two people saved at once. Now each has its own row. */
+function splitStops(PDO $db): void
+{
+    $db->beginTransaction();
+    $seq = (int) $db->query("SELECT value FROM store_meta WHERE name = 'seq' FOR UPDATE")->fetchColumn();
+    $row = findRow($db, STOPS);
+    if ($row && !$row['deleted']) {
+        $at = new DateTimeImmutable($row['changed_at'], new DateTimeZone('UTC'));
+        foreach (stopNotes($row['body'], (int) $at->format('Uv') * 1000) as $d) {
+            run($db, "INSERT IGNORE INTO record_store (doc_id, coll, kind, record_id, version, deleted, body, sort_key, changed_at, changed_by, seq) VALUES (?, ?, 'L', NULL, 1, 0, ?, ?, ?, ?, ?)",
+                [$d['id'], $d['k'], $d['j'], $d['n'], $row['changed_at'], $row['changed_by'], ++$seq]);
+        }
+        run($db, 'INSERT INTO record_store_history (doc_id, coll, kind, record_id, version, deleted, body, sort_key, changed_at, changed_by, valid_to)
+            SELECT doc_id, coll, kind, record_id, version, deleted, body, sort_key, changed_at, changed_by, UTC_TIMESTAMP(3) FROM record_store WHERE doc_id = ?', [STOPS]);
+        run($db, "UPDATE record_store SET deleted = 1, version = version + 1, changed_at = UTC_TIMESTAMP(3), changed_by = 'System', seq = ? WHERE doc_id = ?", [++$seq, STOPS]);
+        run($db, "INSERT INTO api_write_log (at, user_login, user_name, doc_id, version, action, client_ip) VALUES (UTC_TIMESTAMP(3), '(system)', 'System', ?, ?, 'split into rows', NULL)", [STOPS, (int) $row['version'] + 1]);
+        run($db, "UPDATE store_meta SET value = ? WHERE name = 'seq'", [$seq]);
+    }
+    $db->commit();
+}
+
+/** The notes of such a list as rows, with the IDs that the app gives them. */
+function stopNotes(string $json, int $sort): array
+{
+    $docs = [];
+    $seen = [];
+    foreach (json_decode($json) ?: [] as $i => $note) {
+        $j = json_encode($note, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_LINE_TERMINATORS);
+        $id = 'L~lbBlk~' . textHash($j);
+        $seen[$id] = ($seen[$id] ?? 0) + 1;
+        $docs[] = ['id' => $id . ($seen[$id] > 1 ? '~' . $seen[$id] : ''), 'j' => $j] + doc('L', 'lbBlk', null, $j, 0, $sort + $i);
+    }
+    return $docs;
+}
+
+/** The app's rsHash(). */
+function textHash(string $s): string
+{
+    $times = fn(int $x, int $y) => ((($x >> 16) * $y & 0xffff) << 16) + ($x & 0xffff) * $y & 0xffffffff;
+    [$a, $b] = [0x811c9dc5, 0x01000193 ^ 0x5bd1e995];
+    foreach (unpack('n*', mb_convert_encoding($s, 'UTF-16BE', 'UTF-8')) as $c) {
+        $a = $times($a ^ $c, 16777619);
+        $b = $times($b ^ $c, 2246822519);
+    }
+    return sprintf('%08x%08x', $a, $b);
 }
 
 // The app's own starting password is published in its JavaScript, so the first account gets a random one instead.
@@ -265,6 +314,18 @@ function save(PDO $db, array $docs, array $user, ?string $ip): array
     $saved = [];
     $conflicts = [];
     $refused = [];
+    $old = array_column($docs, null, 'id')[STOPS] ?? null;
+    if ($old && !$old['del']) {
+        // From a tab opened before the notes had their own rows: add this person's new ones, and leave the others as they are.
+        $docs = array_filter($docs, fn($d) => $d['id'] !== STOPS);
+        foreach (stopNotes($old['j'], (int) (microtime(true) * 1000) * 1000) as $d) {
+            if ((json_decode($d['j'], true)['who'] ?? null) === $user['name'] && !findRow($db, $d['id'])) {
+                $docs[] = $d;
+            }
+        }
+        $row = findRow($db, STOPS);
+        $saved[] = ['j' => $old['j'], 'del' => false] + ($row ? rowToDoc($row) : $old + ['v' => 0, 'at' => 0, 'by' => '', 'seq' => 0]);
+    }
     // Signatures first, then training and equipment: the records saved with them depend on them. Removals last.
     $rank = fn($d) => $d['del'] ? 4 : ['alSigLog' => 0, 'trRecs' => 1, 'eqStd' => 1, 'eqList' => 2, 'bpEqSt' => 2, 'liRec' => 2][$d['k']] ?? 3;
     usort($docs, fn($a, $b) => $rank($a) <=> $rank($b));
