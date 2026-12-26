@@ -41,7 +41,7 @@ function reply(int $status, array $body): never
 function configFile(): string
 {
     // Kept outside the web folder, so it is never served and a deployment never removes it.
-    return getenv('EQMS_CONFIG') ?: dirname(__DIR__, 2) . '/eqms-private/config.php';
+    return getenv('EQMS_CONFIG') ?: dirname(__DIR__, 2) . '/eqms-config.php';
 }
 
 function connect(): PDO
@@ -117,7 +117,7 @@ function install(PDO $db): void
 function createSuperadmin(PDO $db): void
 {
     $password = 'Tmp' . chr(random_int(65, 90)) . bin2hex(random_bytes(6)) . '#' . random_int(10, 99);
-    $file = dirname(configFile()) . '/first-password.txt';
+    $file = dirname(configFile()) . '/eqms-first-password.txt';
     $text = "eQMS first sign-in\n\nLogin ID: superadmin\nTemporary password: $password\n\n"
         . "You set your own password at the first sign-in. Then delete this file.\n";
     if (file_put_contents($file, $text) === false) {

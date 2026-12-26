@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the record store API on a TEST copy with an empty database. It creates accounts and records.
 
-    python3 server/test/api_test.py http://localhost:8099 path/to/first-password.txt
+    python3 server/test/api_test.py http://localhost:8099 path/to/eqms-first-password.txt
 """
 import concurrent.futures
 import hashlib
