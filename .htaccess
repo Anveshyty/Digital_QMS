@@ -1,0 +1,18 @@
+AddType "text/markdown; charset=utf-8" .md
+
+<IfModule mod_rewrite.c>
+RewriteEngine On
+# Agents that ask for Markdown get the Markdown homepage.
+RewriteCond %{HTTP_ACCEPT} text/markdown [NC]
+RewriteRule ^(index\.html)?$ index.md [L]
+RewriteRule ^mcp/?$ mcp.php [L]
+</IfModule>
+
+<IfModule mod_headers.c>
+<FilesMatch "^index\.(html|md)$">
+Header set Link "</llms.txt>; rel=\"alternate\"; type=\"text/plain\", </index.md>; rel=\"alternate\"; type=\"text/markdown\""
+# One URL has two formats, so caches must not hand one visitor the other's.
+Header merge Vary Accept
+Header set Cache-Control "no-cache"
+</FilesMatch>
+</IfModule>

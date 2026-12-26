@@ -1,0 +1,18 @@
+# eQMS
+
+> A browser-based electronic quality management system for pharmaceutical manufacturing: controlled documents, deviations, CAPA, change control, batch records, laboratory work and training.
+
+The app on this site is for evaluation. Records stay in the open browser tab and are lost on reload.
+
+## Pages
+
+- [Overview in Markdown](https://sqlcloudly.com/index.md): what eQMS does, with every module
+- [App](https://sqlcloudly.com/): the app itself, which needs JavaScript and a sign-in
+- [About](https://sqlcloudly.com/about.html): what eQMS is and how this version stores data
+- [Contact](https://sqlcloudly.com/contact.html): where to ask questions
+- [Terms and privacy](https://sqlcloudly.com/terms.html): terms of use and data handling
+
+## For agents
+
+- [Module list](https://sqlcloudly.com/modules.json): module names and summaries as JSON
+- [MCP server card](https://sqlcloudly.com/.well-known/mcp/server-card.json): a public, read-only MCP server that searches the module list

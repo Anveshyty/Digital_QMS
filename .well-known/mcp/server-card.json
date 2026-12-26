@@ -1,0 +1,22 @@
+{
+  "version": "1.0",
+  "protocolVersion": "2025-06-18",
+  "serverInfo": {
+    "name": "eqms-modules",
+    "title": "eQMS module search",
+    "version": "1.0.0"
+  },
+  "description": "Read-only search of the public eQMS module list. It has no access to records in the app.",
+  "documentationUrl": "https://sqlcloudly.com/llms.txt",
+  "transport": {
+    "type": "streamable-http",
+    "endpoint": "https://sqlcloudly.com/mcp"
+  },
+  "capabilities": {
+    "tools": {}
+  },
+  "authentication": {
+    "required": false
+  },
+  "tools": ["dynamic"]
+}
