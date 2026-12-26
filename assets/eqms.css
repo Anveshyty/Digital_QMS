@@ -12,6 +12,7 @@ button{font:inherit;color:inherit}
 .row{display:flex;flex-wrap:wrap;gap:6px 16px;padding:10px 0;border-top:1px solid #EAEFEC;align-items:center}
 .rowbtn{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;width:100%;box-sizing:border-box;padding:12px 0;border:0;border-top:1px solid #EAEFEC;background:none;text-align:left;cursor:pointer}
 .rowbtn:hover{background:#F4F6F4}
+@media (max-width:640px){#pv-main{flex-direction:column !important}#pv-cm{flex:0 0 auto !important;max-width:none !important;width:100% !important;max-height:46% !important;border-left:0 !important;border-top:1px solid #DDE3E0 !important;padding:10px 12px !important}#pv-body{padding:8px !important;gap:10px !important}#pv-panel{padding:0 !important}#pv-panel>div{border-radius:0 !important}#pv-panel .btn,#pv-panel .btnp{height:30px !important;font-size:12px !important;padding:0 9px !important}#pv-panel #pv-pg,#pv-panel #pv-zoom{min-width:0 !important}#pv-title{font-size:14px !important}#pv-how{font-size:11px !important;padding:4px 12px !important}#pv-cm .muted{font-size:11px !important}}
 .btn{height:44px;padding:0 18px;border:1px solid #C9D2CE;border-radius:8px;background:#FFFFFF;font-weight:500;cursor:pointer}
 .btnp{height:44px;padding:0 18px;border:0;border-radius:8px;background:#0E6B5B;color:#FFFFFF;font-weight:500;cursor:pointer}
 .nav{display:block;width:100%;text-align:left;padding:10px 12px;border:0;border-radius:8px;background:none;cursor:pointer}
@@ -19,3 +20,5 @@ button{font:inherit;color:inherit}
 .grp{padding:16px 12px 6px;font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#5B6965}
 .inp{box-sizing:border-box;width:100%;height:44px;padding:0 12px;border:1px solid #C9D2CE;border-radius:8px;background:#FFFFFF}
 .lbl{font-size:12px;color:#5B6965}
+.eq-mob{display:none}.pr-only{display:none}@media (max-width:760px){.eq-side{flex:0 0 100% !important;padding:12px 16px !important;gap:8px !important;border-right:0 !important;border-bottom:1px solid #DDE3E0}.eq-side.eq-closed nav,.eq-side.eq-closed .eq-me{display:none !important}.eq-mob{display:inline-flex !important}.eq-main{padding:16px !important;flex-basis:100% !important}.h1{font-size:22px}#kb-help{left:16px;right:16px;width:auto !important}}@media print{#ig-form,#ig-list,#ig-show,.no-print,.eq-side,#gs-bar,#vs-top,#st-bar,#kb-help,.no-print,.btn,.btnp,.nav,.vsbtn,.vstab,.vssub,input[type=file]{display:none !important}body{background:#FFFFFF !important}.pr-only{display:block !important}.eq-main{padding:0 !important}.card{break-inside:avoid;border-color:#999999 !important}select,input{border:0 !important}}
+

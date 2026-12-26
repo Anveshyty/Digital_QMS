@@ -2,7 +2,7 @@
 
 > A browser-based electronic quality management system for pharmaceutical manufacturing: controlled documents, deviations, CAPA, change control, batch records, laboratory work and training.
 
-The app on this site is for evaluation. Records stay in the open browser tab and are lost on reload.
+The app on this site is for evaluation. It needs a login ID, and records are saved in a database on the server.
 
 ## Pages
 
