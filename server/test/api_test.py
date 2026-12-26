@@ -350,16 +350,37 @@ lf = lambda r, base: doc('R', 'lfRecs', r['id'], r, base)
 ok(saved(put(eli, lf(use, 0))) and 'was due' in why(put(eli, lf({**use, 'rows': [row(1, 'Production (batch)')]}, 1))) and saved(put(eli, lf({**use, 'rows': [row(1, 'Calibration')]}, 1))), 'a usage log takes the calibration of overdue equipment, not production')
 ok('was due' in why(put(eli, lf({'id': 'NVPC-1', 'kind': 'nvpc', 'eq': 'EQ-CAL', 'status': 'In progress', 'by': 'Eli', 'hist': []}, 0))) and 'not in the equipment register' in why(put(eli, lf({'id': 'NVPC-1', 'kind': 'nvpc', 'eq': 'ZZ', 'status': 'In progress', 'by': 'Eli', 'hist': []}, 0))), 'particle monitoring needs a counter in date')
 ok('was due' in why(put(eli, doc('R', 'epRecs', 'EPR-1', {'id': 'EPR-1', 'eq': 'EQ-PM', 'status': 'In review', 'by': 'Eli', 'hist': []}))), 'a printout needs usable equipment')
-fmt = {'id': 'F-1', 'ver': '1.0', 'status': 'Draft', 'by': 'Eli', 'fields': [{'k': 'f1', 't': 'eq', 'sec': 'c'}, {'k': 'f2', 't': 'text', 'sec': 'c'}], 'hist': []}
+
+
+def approved(coll, f):
+    """Takes a format of Eli through review and QA approval."""
+    steps = [(eli, {}), (eli, {'status': 'Review'}), (ora, {'status': 'QA approval', 'rev': 'Ora'}), (bea, {'status': 'Effective', 'rev': 'Ora', 'qa': 'Bea'})]
+    for token, who in ((eli, 'Eli'), (ora, 'Ora'), (bea, 'Bea')):
+        sign(token, who, 'Pass#Word1')
+    answers = [put(token, doc('R', coll, f['id'], {**f, **change}, i)) for i, (token, change) in enumerate(steps)]
+    print('     ', f['id'], [why(a) for a in answers if not saved(a)] or 'approved')
+    return all(map(saved, answers))
+
+
+col = lambda k, label, t, req=True, lo='', hi='', opts=(): {'k': k, 'label': label, 't': t, 'req': req, 'unit': '', 'min': lo, 'max': hi, 'opts': list(opts)}
+fmt = {'id': 'F-1', 'ver': '1.0', 'status': 'Draft', 'by': 'Eli', 'dept': 'Quality Assurance', 'cap': '50', 'sign': 'done', 'fields': [{'k': 'f1', 't': 'eq', 'sec': 'c'}, {'k': 'f2', 't': 'text', 'sec': 'c'}], 'hist': []}
 elog = {'id': 'ELG-1', 'fid': 'F-1', 'ver': '1.0', 'status': 'Active', 'by': 'Eli', 'head': {}, 'entries': [], 'hist': []}
-line = lambda no, **vals: {'no': no, 'vals': vals, 'by': 'Eli', 'corr': []}
-ok(saved(put(eli, doc('R', 'fdFmts', 'F-1', fmt), doc('R', 'fdLogs', 'ELG-1', elog))) and 'was due' in why(put(eli, doc('R', 'fdLogs', 'ELG-1', {**elog, 'entries': [line(1, f1='EQ-CAL', f2='x')]}, 1))) and
+line = lambda no, **vals: {'no': no, 'vals': vals, 'flags': [], 'remark': '', 'by': 'Eli', 'when': day(0) + ' 10:00', 'chk': None, 'rev': None, 'corr': []}
+ok(approved('fdFmts', fmt) and saved(put(eli, doc('R', 'fdLogs', 'ELG-1', elog))) and 'was due' in why(put(eli, doc('R', 'fdLogs', 'ELG-1', {**elog, 'entries': [line(1, f1='EQ-CAL', f2='x')]}, 1))) and
    saved(put(eli, doc('R', 'fdLogs', 'ELG-1', {**elog, 'entries': [line(1, f1='EQ-1', f2='EQ-CAL')]}, 1))), 'nor can it be entered in a designed log')
 
-book = {'id': 'BK-9', 'status': 'Active', 'labHold': '', 'entries': [], 'hist': []}
-entry = lambda n, **more: {'id': f'E{n}', 'no': n, 'by': 'Eli', 'status': 'Entered', 'corrects': '', **more}
+plain = {'id': 'LF-0', 'ver': '1.0', 'status': 'Draft', 'by': 'Eli', 'type': 'Laboratory activity', 'cap': 50, 'cols': [col('date', 'Date', 'autod', False)], 'rules': [], 'inter': [], 'sched': {'freq': '', 'per': ''}, 'hist': []}
+issued = lambda r, f, **more: {'id': r, 'rid': f['id'], 'ver': f['ver'], 'type': f['type'], 'cap': f['cap'], 'area': 'HPLC 9', 'custodian': 'Ora', 'ops': ['Eli', 'Tom'], 'sched': {'freq': '', 'per': '', 'from': ''}, 'miss': [], 'status': 'Active', 'labHold': '', 'entries': [], 'hist': [], **more}
+book = issued('BK-9', plain)
+
+
+def entry(n, v=None, **more):
+    return {'id': f'E{n}', 'no': n, 'v': {'date': day(0), **(v or {})}, 'by': 'Eli', 'when': day(0), 'status': 'Entered', 'verBy': '', 'flags': [], 'remark': '', 'corrects': '', 'corrReason': 'Wrong entry' if more.get('corrects') else '', **more}
+
+
+
 bk = lambda r, base: doc('R', 'lbBook', 'BK-9', r, base)
-ok(saved(put(eli, bk(book, 0))) and saved(put(eli, bk({**book, 'entries': [entry(1)]}, 1))), 'the logbook of usable equipment takes entries')
+ok(approved('lbRec', plain) and saved(put(eli, bk(book, 0))) and saved(put(eli, bk({**book, 'entries': [entry(1)]}, 1))), 'the logbook of usable equipment takes entries')
 book['entries'] = [entry(1)]
 
 cal_rec = lambda n, **more: {'id': f'CAL-{n}', 'when': day(0), 'by': 'Eli', 'std': 'STD-1', 'res': 'Pass', 'cert': 'CR-26-1', 'ver': None, **more}
@@ -420,6 +441,90 @@ ok(saved(put(eli, doc('R', 'liRec', 'LI-1', li), bk(held, 3))) and 'out of use u
 ok('until QA closes LI-1' in why(put(eli, bk({**held, 'labHold': ''}, 4))) and 'stays out of use' in why(put(eli, doc('R', 'liRec', 'LI-1', {**li, 'hold': ''}, 1))), 'and the hold ends only with the investigation')
 ok(walk(bea, 'liRec', li, 'Investigation', 'QA review') and sign(bea, 'Bea', 'Pass#Word1') == 200 and saved(put(bea, bk({**held, 'labHold': ''}, 4), doc('R', 'liRec', 'LI-1', {**li, 'status': 'Closed', 'hold': ''}, 3))), 'closing it gives the instrument back')
 ok(saved(put(eli, doc('R', 'vpProj', 'VP-9', {'id': 'VP-9', 'lb': 'BK-9', 'retired': '', 'docs': {k: {'status': 'Draft'} for k in ('urs', 'ra', 'rpt')}, 'prots': [], 'hist': []}))) and 'not qualified' in why(put(eli, bk({**held, 'labHold': '', 'entries': held['entries'] + [entry(3)]}, 5))), 'equipment under qualification takes no entries')
+
+# the entries of a logbook: fields, limits, rules, corrections and verification
+temp = {**plain, 'id': 'LF-1', 'type': 'Temperature monitoring', 'cap': 4, 'inter': ['oolv'],
+        'cols': [col('date', 'Date', 'autod', False), col('tm', 'Time', 'time'), col('tp', 'Temperature', 'number', lo=2, hi=8), col('pt', 'Point', 'sel', opts=['Morning', 'Evening']),
+                 col('al', 'Alarm working', 'yn'), col('dv', 'Deviation', 'text', False), col('note', 'Note', 'text', False)],
+        'rules': [{'id': 'R1', 'f': 'al', 'op': 'is', 'val': 'No', 'act': 'block', 'tgt': '', 'msg': 'Alarm not working. Do not record'}, {'id': 'R2', 'f': 'pt', 'op': 'is', 'val': 'Evening', 'act': 'flag', 'tgt': '', 'msg': ''},
+                  {'id': 'R3', 'f': 'tp', 'op': 'is above', 'val': '6', 'act': 'show', 'tgt': 'dv', 'msg': ''}, {'id': 'R4', 'f': 'tp', 'op': 'is above', 'val': '6', 'act': 'require', 'tgt': 'dv', 'msg': ''}]}
+good = {'tm': '09:30', 'tp': '5.0', 'pt': 'Morning', 'al': 'Yes', 'dv': '', 'note': ''}
+tb = issued('BK-T', temp)
+bt = lambda r, base, token=None: put(token or eli, doc('R', 'lbBook', 'BK-T', r, base))
+adds = lambda *lines, **more: {**tb, 'entries': tb['entries'] + list(lines), **more}
+refuses = lambda v, base=1, **more: why(bt(adds(entry(len(tb['entries']) + 1, {**good, **v}, **more)), base))
+ok('effective format' in why(bt(tb, 0)) and approved('lbRec', temp) and 'number of lines' in why(bt({**tb, 'cap': 500}, 0)) and saved(bt(tb, 0)), 'a logbook is issued on an effective format')
+ok('no longer a draft' in why(put(eli, doc('R', 'lbRec', 'LF-1', {**temp, 'status': 'Effective', 'rev': 'Ora', 'qa': 'Bea', 'cols': temp['cols'][:2]}, 4))), 'whose limits cannot be edited')
+ok('must be a number' in refuses({'tp': '5,0'}) and 'such as 14:30' in refuses({'tm': '9.30'}) and 'not one of the values' in refuses({'pt': 'Noon'}) and 'not one of the values' in refuses({'al': 'Maybe'}), 'values must fit their field')
+ok('complete Temperature' in refuses({'tp': ' '}) and 'not in the format' in refuses({'xx': '1'}) and 'day of the entry' in refuses({'date': day(-1)}) and 'day of the work' in refuses({'date': day(-9)}, when=day(-9)), 'required fields are filled, on the day')
+ok('Do not record' in refuses({'al': 'No'}), 'a rule can stop a line')
+ok('Temperature 1.9 is outside the limit' in refuses({'tp': '1.9'}) and 'Enter a remark' in refuses({'tp': '1.9'}, flags=['Temperature 1.9 is outside 2 to 8']) and 'Evening, flag the line' in refuses({'pt': 'Evening'}), 'a value out of limits must be flagged and explained')
+ok('does not apply' in refuses({'dv': 'DEV-1'}) and 'complete Deviation' in refuses({'tp': '7.0'}), 'a field shown or required by a rule follows the rule')
+ok(sign(eli, 'Bea', 'Pass#Word1') == 200 and 'not an operator' in refuses({}, by='Bea') and 'number 1' in why(bt(adds(entry(2, good)), 1)) and 'marked as Entered' in refuses({}, status='Verified'), 'only an operator adds the next line, not yet verified')
+sign(ora, 'Ora', 'Pass#Word1')
+high = entry(2, {**good, 'tp': '1.9'}, flags=['Temperature 1.9 is outside 2 to 8'], remark='Door was open')
+tb = adds(entry(1, good), high)
+ok(saved(bt(tb, 1)), 'good lines are saved, and flagged ones with a remark')
+ok('waiting for verification' in refuses({}, 2), 'a flagged line holds up the next one')
+verify = lambda who, i=1, **more: {**tb, 'entries': [{**e, 'status': 'Verified', 'verBy': who, 'verSig': {'who': who}, **more} if n == i else e for n, e in enumerate(tb['entries'])]}
+ok('cannot verify it' in why(bt(verify('Eli'), 2)) and 'cannot be changed' in why(bt(verify('Ora', v=good), 2, ora)) and saved(bt(verify('Ora'), 2, ora)), 'until a second person verifies it, as it was entered')
+tb = verify('Ora')
+ok('cannot be changed' in why(bt({**tb, 'entries': [entry(1, {**good, 'tp': '6.0'}), tb['entries'][1]]}, 3)) and 'not removed' in why(bt({**tb, 'entries': tb['entries'][:1]}, 3)), 'saved lines are not edited or removed')
+ok('marked as corrected' in refuses({}, 3, corrects=1), 'a corrected line is marked')
+fixed = {**tb, 'entries': [{**tb['entries'][0], 'status': 'Corrected'}, tb['entries'][1], entry(3, {**good, 'tp': '5.5'}, corrects=1)]}
+ok('and the reason' in why(bt({**fixed, 'entries': fixed['entries'][:2] + [{**fixed['entries'][2], 'corrReason': ''}]}, 3)) and 'is outside the limit' in why(bt({**fixed, 'entries': fixed['entries'][:2] + [entry(3, {**good, 'tp': '1'}, corrects=1)]}, 3)) and saved(bt(fixed, 3)), 'its correction has a reason, and is checked like any line')
+tb = fixed
+ok('not corrected yet' in refuses({}, 4, corrects=1), 'a line is corrected once')
+tb = adds(entry(4, good), entry(5, good))
+ok(saved(bt(tb, 4)) and 'is full' in refuses({}, 5), 'the book takes as many lines as the format says')
+shut = lambda who, why_, r=None: {**(r or tb), 'status': 'Closed', 'closedBy': who, 'closeReason': why_, 'closeSig': {'who': who}}
+sign(bea, 'Bea', 'Pass#Word1')
+ok('must be verified' in why(bt(shut('Bea', 'Book full'), 5, bea)) and 'cannot be changed after' in why(bt({**tb, 'ops': ['Bea']}, 5, bea)), 'it is closed when all lines are verified, and keeps its operators')
+for n in (2, 3, 4):
+    tb = verify('Ora', n)
+ok(saved(bt(tb, 5, ora)) and 'not been revised' in why(bt(shut('Bea', 'Format revised'), 6, bea)) and saved(bt(shut('Bea', 'Book full'), 6, bea)) and 'takes no more' in why(bt(adds(entry(6, good), status='Closed'), 7)), 'then it takes no more')
+
+use_fmt = {**plain, 'id': 'LF-2', 'type': 'Equipment usage', 'inter': ['prev', 'miss'], 'sched': {'freq': 'Daily', 'per': '1'}, 'cols': [col('date', 'Date', 'autod', False), col('act', 'Activity', 'sel', opts=['Analysis', 'Cleaning']), col('cl', 'Cleaned', 'yn')]}
+ub = issued('BK-U', use_fmt, sched={'freq': 'Daily', 'per': '1', 'from': day(-3)})
+bu = lambda r, base, token=None: why(put(token or eli, doc('R', 'lbBook', 'BK-U', r, base))) or 'saved'
+ran = lambda n, act, cl, **more: entry(n, {'act': act, 'cl': cl}, **more)
+ok(approved('lbRec', use_fmt) and bu(ub, 0) == 'saved' and 'Record the reason first' in bu({**ub, 'entries': [ran(1, 'Analysis', 'No')]}, 1), 'a missed scheduled activity holds up the next line')
+missing = [{'key': day(-n), 'reason': 'Holiday', 'note': 'Closed', 'by': 'Eli', 'when': day(0)} for n in (3, 2, 1)]
+ok('needs a reason' in bu({**ub, 'miss': [{**missing[0], 'note': ''}]}, 1) and bu({**ub, 'miss': missing, 'entries': [ran(1, 'Analysis', 'No')]}, 1) == 'saved', 'until its reason is recorded')
+ub = {**ub, 'miss': missing, 'entries': [ran(1, 'Analysis', 'No')]}
+ok('not followed by cleaning' in bu({**ub, 'entries': ub['entries'] + [ran(2, 'Analysis', 'Yes')]}, 2) and 'must be verified' in bu({**ub, 'entries': ub['entries'] + [ran(2, 'Cleaning', 'Yes')]}, 2), 'use without cleaning is followed by a cleaning, after the line is verified')
+
+# designed logs
+field = lambda k, label, t, sec='c', **more: {'k': k, 'sec': sec, 'label': label, 't': t, 'req': True, 'opts': [], 'src': '', 'unit': '', 'min': '', 'max': '', 'dec': '', 'exp': '', **more}
+press = {'id': 'F-2', 'ver': '01', 'status': 'Draft', 'by': 'Eli', 'dept': 'Quality Assurance', 'cap': '2', 'sign': 'check', 'hist': [],
+         'fields': [field('f1', 'Target', 'num', 'h', min='1', max='5'), field('f2', 'Signed at', 'auto', req=False), field('f3', 'Pressure', 'num', unit='Pa', min='10', max='45', dec='1'), field('f4', 'Doors closed', 'yn', exp='Yes'),
+                    field('f5', 'Shift', 'dd', opts=['A', 'B']), field('f6', 'Seen on', 'date', req=False)]}
+pl = {'id': 'ELG-2', 'fid': 'F-2', 'ver': '01', 'status': 'Active', 'by': 'Eli', 'head': {'f1': '3'}, 'entries': [], 'hist': []}
+lp = lambda r, base, token=None: why(put(token or eli, doc('R', 'fdLogs', 'ELG-2', r, base))) or 'saved'
+row_ = lambda n, vals=None, **more: {**line(n, f2=day(0) + ' 10:00', **{'f3': '15.0', 'f4': 'Yes', 'f5': 'A', 'f6': '', **(vals or {})}), **more}
+one = lambda vals=None, **more: lp({**pl, 'entries': [row_(1, vals, **more)]}, 1)
+ok(approved('fdFmts', press) and 'within its limit' in lp({**pl, 'head': {'f1': '9'}}, 0) and lp(pl, 0) == 'saved', 'a designed log is issued with a header within limits')
+ok('decimal' in one({'f3': '15.05'}) and 'must be a number' in one({'f3': 'x'}) and 'complete Pressure' in one({'f3': ''}) and 'not an active value' in one({'f5': 'C'}) and 'date such as' in one({'f6': '1/2/26'}) and 'future' in one({'f6': day(9)}), 'its values must fit their field')
+ok('must be flagged' in one({'f3': '8.0'}) and 'at least 10' in one({'f3': '8.0'}, flags=['Pressure 8.0 Pa is outside 10 to 45 Pa'], remark='low') and 'expected Yes' in one({'f4': 'No'}), 'and out of limits is flagged and explained')
+pl['entries'] = [row_(1), row_(2)]
+ok('is full' in lp({**pl, 'entries': pl['entries'] + [row_(3)]}, 1) and lp(pl, 1) == 'saved', 'the log takes as many lines as the format says')
+fix = lambda nv, **more: {**pl['entries'][0], 'vals': {**pl['entries'][0]['vals'], 'f3': nv}, 'corr': [{'label': 'Pressure', 'old': '15.0', 'nv': nv, 'why': 'Misread the gauge', 'by': 'Eli', 'when': 'x', **more}]}
+swap = lambda e, **more: {**pl, 'entries': [e, pl['entries'][1]], **more}
+ok('recorded before' in lp(swap({**fix('16.0'), 'corr': []}), 2) and 'recorded before' in lp(swap(fix('16.0', old='14.0')), 2) and 'must be flagged' in lp(swap(fix('9.0')), 2) and lp(swap(fix('16.0')), 2) == 'saved', 'a correction keeps the first value and is checked again')
+pl['entries'][0] = fix('16.0')
+sign(ora, 'Ora', 'Pass#Word1'), sign(bea, 'Bea', 'Pass#Word1')
+chk = lambda who, **more: {**pl['entries'][0], 'chk': {'by': who, 'when': 'x'}, **more}
+ok('second person' in lp(swap(chk('Eli')), 3) and 'before it is reviewed' in lp(swap({**pl['entries'][0], 'rev': {'by': 'Bea'}}), 3, bea) and lp(swap(chk('Ora')), 3, ora) == 'saved' and 'did not record or check' in lp(swap(chk('Ora', rev={'by': 'Ora'})), 4, ora), 'a second person checks a line, and a third reviews it')
+ok(lp(swap(chk('Ora', rev={'by': 'Bea', 'when': 'x'})), 4, bea) == 'saved' and 'reviewed before it is closed' in lp(swap(chk('Ora', rev={'by': 'Bea', 'when': 'x'}), status='Closed', closeWhy='Full', hist=[{'who': 'Bea', 'text': 'x'}]), 5, bea), 'and a log with open lines is not closed')
+
+# particle monitoring
+nv = {'id': 'NVPC-2', 'kind': 'nvpc', 'cond': 'In operation', 'eq': 'EQ-NONE', 'status': 'In progress', 'by': 'Eli', 'locs': {}, 'exc': '', 'dev': '', 'hist': []}
+reading = lambda small, large, e, **more: {'v05': small, 'v50': large, 'e': e, 'by': 'Eli', 'when': 'x', 'corr': [], **more}
+at = lambda code, **r: {**nv, 'locs': {**nv['locs'], code: {'s': 'Y', 'why': '', 'r': r}}}
+pv = lambda r, base: why(put(eli, lf(r, base))) or 'saved'
+ok(pv(nv, 0) == 'saved' and 'above the action level' in pv(at('L155', ini=reading(3600, 5, 'Within')), 1) and 'above the alert level' in pv(at('L141', ini=reading(300000, 5, 'Within')), 1) and 'whole numbers' in pv(at('L141', ini=reading(1.5, 5, 'Within')), 1), 'particle counts are judged by the limits of the location')
+ok(pv(at('L141', ini=reading(3600, 5, 'Within')), 1) == 'saved' and 'keeps the first reading' in pv(at('L141', ini=reading(3700, 5, 'Within')), 2) and 'Every location' in pv({**at('L141', ini=reading(3600, 5, 'Within')), 'status': 'Data exported'}, 2), 'a reading is corrected with a reason, and the data exported when complete')
+ok('not removed' in why(put(eli, {**lf(nv, 2), 'del': True})), 'and the record is not removed')
 
 ok(put(ann, doc('R', 'dvRecs', 'X', '{bad'))[0] == 400, 'invalid JSON is refused')
 ok(put(ann, {**doc('R', 'dvRecs', 'X', {}), 'k': 'rmUsers'})[0] == 400, 'a row whose ID and collection differ is refused')

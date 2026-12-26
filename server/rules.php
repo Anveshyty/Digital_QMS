@@ -35,13 +35,15 @@ final class Rules
 
     /** Records that are never removed. */
     private const KEPT = ['trRecs' => 'Training records are withdrawn, not removed.', 'eqList' => 'Equipment is not removed from the register.',
-        'eqStd' => 'Reference standards are not removed from the register.', 'bpEqSt' => 'The cleaning status of equipment is not removed.'];
+        'eqStd' => 'Reference standards are not removed from the register.', 'bpEqSt' => 'The cleaning status of equipment is not removed.',
+        'lbBook' => 'Logbooks are closed, not removed.', 'fdLogs' => 'Logs are closed, not removed.', 'lfRecs' => 'Logbook records are not removed.'];
 
     private array $users = []; // name => account
     private array $perms = []; // role => permissions
     private bool $superadmin;
     private Workflow $workflow;
     private Equipment $equipment;
+    private Logbooks $logbooks;
     /** Collections that this save turns from one row per record into one row for all, or back => their records before it. */
     private array $converted = [];
     private array $rowsKept = []; // of those: the records that are in this save
@@ -63,6 +65,7 @@ final class Rules
         $here = fn($name) => $name === $user['name'] || $this->signedRecently($name);
         $this->workflow = new Workflow($db, $this->users, $can, $here, $user['name']);
         $this->equipment = new Equipment($db, $can, $here, fn($name) => $this->signedRecently($name), $user['name']);
+        $this->logbooks = new Logbooks($db, $can, fn($name) => $this->signedRecently($name), fn($name) => (string) ($this->users[$name]['dept'] ?? ''));
     }
 
     /**
@@ -254,7 +257,7 @@ final class Rules
             $this->need($why === null || $this->restores(), (string) $why);
             $late = $this->restored ? null : $this->workflow->training($coll, $old, $new);
             $this->need($late === null, (string) $late);
-            $why = $this->restored ? null : $this->equipment->check($coll, $old, $new);
+            $why = $this->restored ? null : $this->equipment->check($coll, $old, $new) ?? $this->logbooks->check($coll, $old, $new);
             $this->need($why === null || $this->restores(), (string) $why);
         }
     }

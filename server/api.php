@@ -13,6 +13,7 @@ declare(strict_types=1);
 require __DIR__ . '/rules.php';
 require __DIR__ . '/workflow.php';
 require __DIR__ . '/equipment.php';
+require __DIR__ . '/logbooks.php';
 
 const SESSION_HOURS = 8;
 const MAX_FAILS = 5;          // per login ID, then locked for LOCK_MINUTES
