@@ -57,6 +57,11 @@ final class Logbooks
             if (!$format || ($format['status'] ?? '') !== 'Effective' || (int) ($new['cap'] ?? 0) !== (int) ($format['cap'] ?? 0)) {
                 return "$id can only be issued on an effective format, with its number of lines.";
             }
+            // A book is closed and replaced in one save. If the closing was not saved, the new book is not either.
+            $row = findRow($this->db, 'R~lbBook~' . encodeId($this->text($new['prev'] ?? '')));
+            if ($row && !$row['deleted'] && (json_decode($row['body'], true)['status'] ?? '') !== 'Closed') {
+                return $this->text($new['prev']) . " is not closed, so $id cannot replace it.";
+            }
         } elseif ($this->changed(self::BOOK, $old, $new)) {
             return "The format, size, operators and schedule of $id cannot be changed after it was issued.";
         } elseif (($old['status'] ?? '') !== 'Active') {

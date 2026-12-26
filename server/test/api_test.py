@@ -483,7 +483,9 @@ sign(bea, 'Bea', 'Pass#Word1')
 ok('must be verified' in why(bt(shut('Bea', 'Book full'), 5, bea)) and 'cannot be changed after' in why(bt({**tb, 'ops': ['Bea']}, 5, bea)), 'it is closed when all lines are verified, and keeps its operators')
 for n in (2, 3, 4):
     tb = verify('Ora', n)
+ok('is not closed, so BK-T2 cannot replace it' in why(put(eli, doc('R', 'lbBook', 'BK-T2', {**issued('BK-T2', temp), 'prev': 'BK-T'}))), 'an open logbook has no successor')
 ok(saved(bt(tb, 5, ora)) and 'not been revised' in why(bt(shut('Bea', 'Format revised'), 6, bea)) and saved(bt(shut('Bea', 'Book full'), 6, bea)) and 'takes no more' in why(bt(adds(entry(6, good), status='Closed'), 7)), 'then it takes no more')
+ok(saved(put(eli, doc('R', 'lbBook', 'BK-T2', {**issued('BK-T2', temp), 'prev': 'BK-T'}))), 'and is replaced by the next book')
 
 use_fmt = {**plain, 'id': 'LF-2', 'type': 'Equipment usage', 'inter': ['prev', 'miss'], 'sched': {'freq': 'Daily', 'per': '1'}, 'cols': [col('date', 'Date', 'autod', False), col('act', 'Activity', 'sel', opts=['Analysis', 'Cleaning']), col('cl', 'Cleaned', 'yn')]}
 ub = issued('BK-U', use_fmt, sched={'freq': 'Daily', 'per': '1', 'from': day(-3)})
