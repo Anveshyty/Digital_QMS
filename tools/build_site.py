@@ -5,10 +5,11 @@
     python3 tools/build_site.py                       # rebuild after editing modules.json, home.html or home.md
 
 Splits the export into assets/eqms.css, assets/eqms-libs.html, assets/eqms-template.html
-and assets/eqms-app.js, then writes index.html and index.md. Their text is not changed,
+and assets/eqms-app.js, then writes index.html, index.md and server/cleaning.json. Their text is not changed,
 except for the PATCHES below. The export may be packed (one gzip block that unpacks itself
 in the browser), and may be index.html itself, if it was just uploaded over it.
 """
+import ast
 import base64
 import gzip
 import hashlib
@@ -73,6 +74,18 @@ def write(path, text):
     path.write_bytes(text.encode('utf-8'))
 
 
+def cleaning_rooms(app):
+    """What the server needs to check the order of a cleaning record: the rooms and blocks of the format, and the disinfectants."""
+    rooms = re.search(r'^lfClnRooms\(\) \{\s*return (\[.*?\]);?\s*^\}', app, re.S | re.M)
+    agents = re.search(r'^lfDis\(\) \{ return (\[.*\]); \}$', app, re.M)
+    if not rooms or not agents:
+        sys.exit('The rooms of the cleaning record were not found in the app; server/cleaning.json needs to be reviewed.')
+    return {'disinfectants': ast.literal_eval(agents[1]), 'rooms': [{'room': r['room'], 'blocks': [{
+        't': b['t'], 'title': b['title'], 'items': sum(not i.startswith('# ') for i in b['items']), 'stages': len(b.get('stages') or [0]),
+        'confirm': b.get('pre') or ('Fogging completed before the change room cleaning' if r.get('chr') and b['t'] == 'wfi' else ''),
+    } for b in r['blocks']]} for r in json.loads(rooms[1])]}
+
+
 def main():
     if len(sys.argv) > 1:
         source = Path(sys.argv[1]).read_bytes().decode('utf-8')
@@ -89,6 +102,9 @@ def main():
             parts['APP'] = parts['APP'].replace(old, new)
         for part, name in PARTS.items():
             write(ASSETS / name, parts[part])
+
+    rooms = cleaning_rooms((ASSETS / PARTS['APP']).read_bytes().decode('utf-8'))
+    write(ROOT / 'server/cleaning.json', json.dumps(rooms, ensure_ascii=False, indent=1) + '\n')
 
     modules = json.loads((ROOT / 'modules.json').read_text('utf-8'))
     page = (ROOT / 'tools/home.html').read_text('utf-8')

@@ -1,0 +1,338 @@
+{
+ "disinfectants": [
+  "Bacillocid Special (1.0% v/v)",
+  "Mikrobac Forte (1.0% v/v)",
+  "Korsolex Rapid (3.0% v/v)"
+ ],
+ "rooms": [
+  {
+   "room": "Filtration / FG125",
+   "blocks": [
+    {
+     "t": "wfi",
+     "title": "Area cleaning with WFI",
+     "items": 3,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "dis",
+     "title": "Area disinfection",
+     "items": 2,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "eq",
+     "title": "Ceiling suspended LAF (PF-CSF-3002)",
+     "items": 6,
+     "stages": 1,
+     "confirm": "CFL lights turned off before the LAF cleaning"
+    },
+    {
+     "t": "eq",
+     "title": "Dynamic pass box (PF-DPB-3005)",
+     "items": 5,
+     "stages": 2,
+     "confirm": ""
+    },
+    {
+     "t": "eq",
+     "title": "Filtration vessel (PF-FVL-3001)",
+     "items": 3,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "eq",
+     "title": "Transfer line (PF-PTL-3002)",
+     "items": 1,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "eq",
+     "title": "Filtration vessel (PF-FVL-3002)",
+     "items": 4,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "eq",
+     "title": "CIP skid (PF-CIP-3002)",
+     "items": 2,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "fin",
+     "title": "SS accessories, door & handle, and floor",
+     "items": 2,
+     "stages": 1,
+     "confirm": ""
+    }
+   ]
+  },
+  {
+   "room": "Sealing / FG127",
+   "blocks": [
+    {
+     "t": "wfi",
+     "title": "Area cleaning with WFI",
+     "items": 3,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "dis",
+     "title": "Area disinfection",
+     "items": 2,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "eq",
+     "title": "Ceiling suspended LAF (PF-CSF-3006)",
+     "items": 4,
+     "stages": 1,
+     "confirm": "CFL lights turned off before the LAF cleaning"
+    },
+    {
+     "t": "eq",
+     "title": "Ceiling suspended LAF (PF-CSF-3008)",
+     "items": 2,
+     "stages": 1,
+     "confirm": "CFL lights turned off before the LAF cleaning"
+    },
+    {
+     "t": "eq",
+     "title": "Vial capping machine (PF-VCM-3001)",
+     "items": 35,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "eq",
+     "title": "ALAUS (PF-ALU-3001)",
+     "items": 15,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "eq",
+     "title": "Mobile LAF (PF-MBL-3002)",
+     "items": 9,
+     "stages": 1,
+     "confirm": "CFL lights turned off before the LAF cleaning"
+    },
+    {
+     "t": "eq",
+     "title": "Interface conveyor (PF-IFC-3002)",
+     "items": 1,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "fin",
+     "title": "SS accessories, door & handle, and floor",
+     "items": 2,
+     "stages": 1,
+     "confirm": ""
+    }
+   ]
+  },
+  {
+   "room": "Filling / FG124",
+   "blocks": [
+    {
+     "t": "wfi",
+     "title": "Area cleaning with WFI",
+     "items": 3,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "dis",
+     "title": "Area disinfection",
+     "items": 2,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "eq",
+     "title": "Ceiling suspended LAF (PF-CSF-3001)",
+     "items": 6,
+     "stages": 1,
+     "confirm": "CFL lights turned off before the LAF cleaning"
+    },
+    {
+     "t": "eq",
+     "title": "Vial filling machine (PF-VFM-3001)",
+     "items": 39,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "eq",
+     "title": "Analytical balance (PF-ABL-3001)",
+     "items": 2,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "fin",
+     "title": "SS accessories, door & handle, and floor",
+     "items": 2,
+     "stages": 1,
+     "confirm": ""
+    }
+   ]
+  },
+  {
+   "room": "Cool zone / FG123",
+   "blocks": [
+    {
+     "t": "wfi",
+     "title": "Area cleaning with WFI",
+     "items": 3,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "dis",
+     "title": "Area disinfection",
+     "items": 2,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "eq",
+     "title": "Dynamic pass box (PF-DPB-3002)",
+     "items": 5,
+     "stages": 2,
+     "confirm": ""
+    },
+    {
+     "t": "eq",
+     "title": "Ceiling suspended LAF (PF-CSF-3004)",
+     "items": 7,
+     "stages": 1,
+     "confirm": "CFL lights turned off before the LAF cleaning"
+    },
+    {
+     "t": "eq",
+     "title": "Mobile LAF (PF-MBL-3001)",
+     "items": 9,
+     "stages": 1,
+     "confirm": "CFL lights turned off before the LAF cleaning"
+    },
+    {
+     "t": "eq",
+     "title": "Mobile LAF (PF-MBL-3003)",
+     "items": 9,
+     "stages": 1,
+     "confirm": "CFL lights turned off before the LAF cleaning"
+    },
+    {
+     "t": "fin",
+     "title": "SS accessories, door & handle, and floor",
+     "items": 2,
+     "stages": 1,
+     "confirm": ""
+    }
+   ]
+  },
+  {
+   "room": "CHR-3 / FG120A",
+   "blocks": [
+    {
+     "t": "wfi",
+     "title": "Area cleaning with WFI",
+     "items": 3,
+     "stages": 1,
+     "confirm": "Fogging completed before the change room cleaning"
+    },
+    {
+     "t": "dis",
+     "title": "Area disinfection",
+     "items": 2,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "fin",
+     "title": "SS accessories, door & handle, and floor",
+     "items": 2,
+     "stages": 1,
+     "confirm": ""
+    }
+   ]
+  },
+  {
+   "room": "Sterile corridor / FG122",
+   "blocks": [
+    {
+     "t": "wfi",
+     "title": "Area cleaning with WFI",
+     "items": 3,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "dis",
+     "title": "Area disinfection",
+     "items": 2,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "eq",
+     "title": "Dynamic pass box (PF-DPB-3003)",
+     "items": 5,
+     "stages": 2,
+     "confirm": ""
+    },
+    {
+     "t": "eq",
+     "title": "Garment cubicle (PF-GCU-3001)",
+     "items": 5,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "fin",
+     "title": "SS accessories, door & handle, and floor",
+     "items": 2,
+     "stages": 1,
+     "confirm": ""
+    }
+   ]
+  },
+  {
+   "room": "Exit buffer room / FG120 and change rooms (CHR-2 / FG121, CHR-4 / FG119, CHR-1 / FG118)",
+   "blocks": [
+    {
+     "t": "wfi",
+     "title": "Area cleaning with WFI",
+     "items": 3,
+     "stages": 1,
+     "confirm": "Fogging completed before the change room cleaning"
+    },
+    {
+     "t": "dis",
+     "title": "Area disinfection",
+     "items": 2,
+     "stages": 1,
+     "confirm": ""
+    },
+    {
+     "t": "fin",
+     "title": "SS accessories, door & handle, and floor",
+     "items": 2,
+     "stages": 1,
+     "confirm": ""
+    }
+   ]
+  }
+ ]
+}

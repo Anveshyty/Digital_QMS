@@ -7,6 +7,7 @@ import concurrent.futures
 import datetime
 import hashlib
 import json
+import pathlib
 import re
 import sys
 import time
@@ -525,6 +526,73 @@ pv = lambda r, base: why(put(eli, lf(r, base))) or 'saved'
 ok(pv(nv, 0) == 'saved' and 'above the action level' in pv(at('L155', ini=reading(3600, 5, 'Within')), 1) and 'above the alert level' in pv(at('L141', ini=reading(300000, 5, 'Within')), 1) and 'whole numbers' in pv(at('L141', ini=reading(1.5, 5, 'Within')), 1), 'particle counts are judged by the limits of the location')
 ok(pv(at('L141', ini=reading(3600, 5, 'Within')), 1) == 'saved' and 'keeps the first reading' in pv(at('L141', ini=reading(3700, 5, 'Within')), 2) and 'Every location' in pv({**at('L141', ini=reading(3600, 5, 'Within')), 'status': 'Data exported'}, 2), 'a reading is corrected with a reason, and the data exported when complete')
 ok('not removed' in why(put(eli, {**lf(nv, 2), 'del': True})), 'and the record is not removed')
+
+# cleaning and sanitization: the order of the steps
+rooms = json.load(open(pathlib.Path(__file__).parent.parent / 'cleaning.json'))
+now = lambda m=0: (datetime.datetime.now() + datetime.timedelta(minutes=m)).strftime('%d %b %Y %H:%M')
+today = now()[:11]
+sign(eli, 'Eli', 'Pass#Word1'), sign(ora, 'Ora', 'Pass#Word1'), sign(bea, 'Bea', 'Pass#Word1')
+cl = {'id': 'CSR-9', 'kind': 'cln', 'fmt': 'PF008/F29.04', 'date': today, 'area': 'Line 03', 'bl': {}, 'status': 'In progress', 'by': 'Eli', 'hist': [{'when': now(), 'who': 'Eli', 'text': 'Started.'}]}
+
+
+def block(record, key, ticks=0, who='Eli', **fields):
+    r = rooms['rooms'][int(key.split('.')[0])]
+    b = r['blocks'][int(key.split('.')[1])]
+    lines = [{'when': now(), 'who': who, 'text': f"{r['room']}, {b['title']}: ticked item."} for _ in range(ticks)]
+    return {**record, 'bl': {**record['bl'], key: {**record['bl'].get(key, {}), **fields}}, 'hist': record['hist'] + lines}
+
+
+def stage(n, end='', by='', start=None):
+    return {'n': n, 'start': start or began, 'end': end, 'by': by}
+
+
+began = now()
+
+
+def cv(r, base, who=None):
+    answer = put(who or eli, lf(r, base))
+    return 'saved' if saved(answer) else why(answer) or 'conflict'
+
+
+
+old = {**cl, 'id': 'CSR-8', 'date': day(-1), 'bl': {'0.1': {'dis': rooms['disinfectants'][0]}}, 'status': 'Completed'}
+sign(sa, 'Super administrator', 'Admin#Test2026')
+ok(saved(put(sa, lf(old, 0))), 'the record of yesterday is restored by a super administrator')
+ok('only be started for today' in cv({**cl, 'date': day(-9)}, 0) and cv(cl, 0) == 'saved' and 'already the cleaning record' in cv({**cl, 'id': 'CSR-10'}, 0), 'one cleaning record a day, started on that day')
+ok(cv({**cl, 'kind': 'use'}, 1) != 'saved' and 'no block' in cv({**cl, 'bl': {'9.9': {'st': [stage(1)]}}}, 1) and 'cannot be taken back' in cv({**cl, 'date': day(-1)}, 1), 'its kind, date and blocks are fixed')
+ok('one by one' in cv(block(cl, '0.0', 1, st=[stage(3)]), 1) and 'tick every item' in cv(block(cl, '0.0', 2, st=[stage(2, now(), 'Eli')]), 1) and 'on the day' in cv(block(cl, '0.0', 1, st=[stage(1, start=day(-1) + ' 09:00')]), 1), 'items are ticked one by one, on the day, and all of them before signing')
+ok('WFI before' in cv(block(cl, '0.1', 1, st=[stage(1)], dis=rooms['disinfectants'][1], dlot='DS-1'), 1) and 'confirm first' in cv(block(cl, '0.2', 1, st=[stage(1)], pre=''), 1) and 'other cleaning of the room' in cv(block(cl, '0.8', 1, st=[stage(1)]), 1) and 'finish stage 1' in cv(block(cl, '0.3', 6, st=[stage(5), stage(1)]), 1), 'no disinfection before WFI, no LAF with the lights on, no floor before the rest, no second stage before the first')
+cl = block(cl, '0.0', 3, st=[stage(3)])
+ok(cv(cl, 1) == 'saved' and 'not waiting for a check' in cv(block(cl, '0.0', chk={'by': 'Ora', 'when': now()}), 2, ora) and 'cannot be changed' in cv(block(cl, '0.0', st=[stage(2)]), 2), 'ticked items stay, and are checked after signing')
+cl = block(cl, '0.0', st=[stage(3, now(), 'Eli')])
+ok(cv(cl, 2) == 'saved' and 'cannot check it' in cv(block(cl, '0.0', chk={'by': 'Eli', 'when': now()}), 3), 'the person who cleaned does not check it')
+dis = lambda agent, **more: block(cl, '0.1', 1, st=[stage(1)], dis=agent, **more)
+ok('batch number' in cv(dis(rooms['disinfectants'][1], dlot=''), 3) and 'batch number' in cv(dis('Water', dlot='DS-1'), 3) and 'Rotate' in cv(dis(rooms['disinfectants'][0], dlot='DS-1', disWhy='same'), 3), 'the disinfectant is on the list, with its batch, and rotated')
+cl = dis(rooms['disinfectants'][0], dlot='DS-1', disWhy='The other two are not in stock')
+ok(cv(cl, 3) == 'saved' and 'at the start' in cv(block(cl, '0.1', dlot='DS-2'), 4), 'or used again with a reason, and then not changed')
+cl = block(cl, '0.0', chk={'by': 'Ora', 'when': now()})
+ok(cv(cl, 4, ora) == 'saved' and 'already checked' in cv(block(cl, '0.0', st=[stage(3, now(5), 'Eli')]), 5) and 'cannot be taken back' in cv({**cl, 'bl': {}}, 5), 'a checked block is closed')
+no = {'why': 'Not in use, under maintenance', 'by': 'Eli', 'when': now()}
+ok('Area cleaning is always done' in cv(block(cl, '1.0', na=no), 5) and 'give the reason' in cv(block(cl, '0.4', na={**no, 'why': 'x'}), 5) and cv(block(cl, '0.4', na=no), 5) == 'saved', 'only equipment is not applicable, with a reason')
+cl = block(cl, '0.4', na=no)
+ok('is completed when every block' in cv({**cl, 'status': 'Completed'}, 6), 'and an open record is not completed')
+base = 6
+for i in range(7):  # the rest of the record, room by room, as the app saves it
+    for j, b in enumerate(rooms['rooms'][i]['blocks']):
+        key = f'{i}.{j}'
+        x = cl['bl'].get(key, {})
+        if x.get('chk') or x.get('na'):
+            continue
+        cl = block(cl, key, b['items'] * b['stages'] - len(x.get('st', [])), st=[stage(b['items'], now(), 'Eli') for _ in range(b['stages'])], **({'pre': 'Yes'} if b['confirm'] else {}),
+                   **({'dis': rooms['disinfectants'][1], 'dlot': 'DS-1'} if b['t'] == 'dis' and not x else {}))
+        a = cv(cl, base)
+        cl = block(cl, key, chk={'by': 'Ora', 'when': now()})
+        last = i == 6 and b['t'] == 'fin'
+        c = cv({**cl, 'status': 'Completed'} if last else cl, base + 1, ora)
+        base += 2
+        if (a, c) != ('saved', 'saved'):
+            ok(False, f'{key}: {a} / {c}')
+ok(cv({**cl, 'status': 'Completed', 'by': 'Ora'}, base, ora) != 'saved' and next(json.loads(d['j'])['status'] for d in call('GET', '/docs?since=0', token=sa)[1]['docs'] if d['id'] == 'R~lfRecs~CSR-9') == 'Completed', 'all 42 blocks in order complete the record')
 
 # lines stopped by a rule: one row per note, also from a tab opened before that
 stop = lambda who, text: {'when': day(0), 'book': 'BK-T', 'who': who, 'kind': 'Rule', 'text': text}

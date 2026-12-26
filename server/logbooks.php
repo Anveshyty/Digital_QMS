@@ -1,6 +1,6 @@
 <?php
-// What may be entered in a logbook, a designed log or a particle monitoring record: the fields, limits and rules of the
-// approved format. The same rules as the app applies in the browser.
+// What may be entered in a logbook, a designed log, a particle monitoring record or a cleaning record: the fields, limits,
+// rules and order of the approved format. The same rules as the app applies in the browser.
 declare(strict_types=1);
 
 final class Logbooks
@@ -33,7 +33,7 @@ final class Logbooks
             'lbRec', 'fdFmts' => $this->format($old, $new),
             'lbBook' => $this->book($old, $new),
             'fdLogs' => $this->log($old, $new),
-            'lfRecs' => ($new['kind'] ?? '') === 'nvpc' ? $this->particles($old, $new) : null,
+            'lfRecs' => $this->lineRecord($old, $new),
             default => null,
         };
     }
@@ -604,6 +604,18 @@ final class Logbooks
 
     // ---- particle monitoring
 
+    private function lineRecord(?array $old, array $new): ?string
+    {
+        if ($old && ($old['kind'] ?? null) !== ($new['kind'] ?? null)) {
+            return $this->text($new['id'] ?? '') . ' cannot become another kind of record.';
+        }
+        return match ($new['kind'] ?? '') {
+            'nvpc' => $this->particles($old, $new),
+            'cln' => $this->cleaning($old, $new),
+            default => null,
+        };
+    }
+
     private function particles(?array $old, array $new): ?string
     {
         $id = $this->text($new['id'] ?? '');
@@ -674,6 +686,206 @@ final class Logbooks
             return "$id has readings above the action level. Enter the deviation raised for it.";
         }
         return null;
+    }
+
+    // ---- cleaning and sanitization
+
+    /** Each room has blocks (area with WFI, disinfection, equipment, floor last), each block has stages, and each stage has items ticked in order. */
+    private function cleaning(?array $old, array $new): ?string
+    {
+        $id = $this->text($new['id'] ?? '');
+        $format = json_decode((string) file_get_contents(__DIR__ . '/cleaning.json'), true, 512, JSON_THROW_ON_ERROR);
+        $had = is_array($old['bl'] ?? null) ? $old['bl'] : [];
+        $has = is_array($new['bl'] ?? null) ? $new['bl'] : [];
+        if ($old === null) {
+            foreach ($this->rows('lfRecs') as $r) {
+                if (($r['kind'] ?? '') === 'cln' && ($r['date'] ?? null) === ($new['date'] ?? null) && ($r['id'] ?? null) !== $id) {
+                    return $this->text($r['id'] ?? '') . ' is already the cleaning record for ' . $this->text($r['date'] ?? '') . '.';
+                }
+            }
+            if (!$this->recent($new['date'] ?? null)) {
+                return "$id can only be started for today.";
+            }
+            if (!$this->cleans($this->text($new['by'] ?? ''))) {
+                return "$id is started by a person with the Raise or Execute permission.";
+            }
+        } elseif ($this->changed(['fmt', 'date', 'area', 'by'], $old, $new) || array_diff_key($had, $has)) {
+            return "The date, the area and the blocks of $id cannot be taken back.";
+        }
+
+        $closed = 0;
+        $blocks = [];
+        foreach ($format['rooms'] as $ri => $room) {
+            foreach ($room['blocks'] as $bi => $b) {
+                $blocks["$ri.$bi"] = $b + ['room' => $room['room'], 'ri' => $ri];
+                $closed += $this->closed($has["$ri.$bi"] ?? null) ? 1 : 0;
+            }
+        }
+        foreach ($has as $key => $x) {
+            if ($x === ($had[$key] ?? null)) {
+                continue;
+            }
+            if (!isset($blocks[$key]) || !is_array($x)) {
+                return "$id has no block $key.";
+            }
+            if ($why = $this->block($format, $blocks, (string) $key, $old, $new, $had, $has)) {
+                return "$id, {$blocks[$key]['room']}, {$blocks[$key]['title']}: $why";
+            }
+        }
+        if (($new['status'] ?? '') === 'Completed' && ($old['status'] ?? '') !== 'Completed' && $closed < count($blocks)) {
+            return "$id is completed when every block is checked or not applicable: $closed of " . count($blocks) . ' are.';
+        }
+        return null;
+    }
+
+    private function block(array $format, array $blocks, string $key, ?array $old, array $new, array $had, array $has): ?string
+    {
+        $b = $blocks[$key];
+        $was = $had[$key] ?? [];
+        $x = $has[$key];
+        if ($this->closed($was)) {
+            return 'this block is already ' . (empty($was['chk']) ? 'not applicable' : 'checked') . '.';
+        }
+        [$then, $now] = [$this->items($was, 'st'), $this->items($x, 'st')];
+        if (!empty($x['na'])) {
+            if ($b['t'] !== 'eq' || $now || $then || !empty($x['chk'])) {
+                return 'only equipment that was not started can be not applicable. Area cleaning is always done.';
+            }
+            if (mb_strlen(trim($this->text($x['na']['why'] ?? ''))) < 10) {
+                return 'give the reason why it is not applicable, at least ten characters.';
+            }
+            $by = $this->text($x['na']['by'] ?? '');
+            return $this->cleans($by) && ($this->signs)($by) ? null : 'not applicable is signed by a person with the Raise or Execute permission.';
+        }
+
+        if (count($now) < count($then) || count($now) > $b['stages']) {
+            return "this block has {$b['stages']} stages, and none is taken back.";
+        }
+        $ticked = 0;
+        foreach ($now as $i => $s) {
+            $before = $then[$i] ?? null;
+            if ($s === $before) {
+                continue;
+            }
+            [$n, $m] = [$s['n'] ?? null, $before['n'] ?? 0];
+            if (!empty($before['end']) || !is_int($n) || $n < max(1, $m) || $n > $b['items'] || ($before && ($s['start'] ?? null) !== ($before['start'] ?? null))) {
+                return 'a signed stage, a ticked item or a start time cannot be changed.';
+            }
+            if (!$before && parseDay($s['start'] ?? null) != parseDay($new['date'] ?? null)) {
+                return 'entries are made on the day of cleaning.';
+            }
+            if ($i > 0 && (empty($now[$i - 1]['end']) || (empty($then[$i - 1]['end']) && !$this->before($now[$i - 1]['end'], $s['start'] ?? null)))) {
+                return "finish stage $i first.";
+            }
+            $ticked += $n - $m;
+            if (!empty($s['end'])) {
+                $by = $this->text($s['by'] ?? '');
+                if ($n < $b['items']) {
+                    return "tick every item in order first: $n of {$b['items']} done.";
+                }
+                if (!$this->cleans($by) || !($this->signs)($by)) {
+                    return 'the cleaning is signed as done by a person with the Raise or Execute permission.';
+                }
+            }
+        }
+        if ($ticked) {
+            // The app writes a line in the history for each item, at the moment it is ticked.
+            $lines = array_filter(array_slice($this->items($new, 'hist'), count($this->items($old, 'hist'))), fn($h) => $this->cleans($this->text($h['who'] ?? ''))
+                && parseDay($h['when'] ?? null) == parseDay($new['date'] ?? null) && str_starts_with($this->text($h['text'] ?? ''), "{$b['room']}, {$b['title']}: ticked "));
+            if (!$this->recent($new['date'] ?? null) || count($lines) < $ticked) {
+                return 'items are ticked one by one on the day of cleaning, by a person with the Raise or Execute permission.';
+            }
+        }
+        if ($then ? $this->changed(['pre', 'dis', 'dlot', 'disWhy'], $was, $x) : ($now && ($why = $this->start($format, $blocks, $key, $new, $had, $has)))) {
+            return $why ?? 'what was entered at the start cannot be changed.';
+        }
+
+        if (!empty($x['chk'])) {
+            $by = $this->text($x['chk']['by'] ?? '');
+            if (!$this->done($b, $x)) {
+                return 'this block is not waiting for a check.';
+            }
+            if (in_array($by, array_column($now, 'by'), true)) {
+                return "$by did this cleaning and cannot check it.";
+            }
+            if (!($this->can)($by, 'review') || !($this->signs)($by)) {
+                return 'the cleaning is checked by a second person with the Review permission, who signs for it.';
+            }
+        }
+        return null;
+    }
+
+    /** Why the first item of a block cannot be ticked yet, or null. */
+    private function start(array $format, array $blocks, string $key, array $new, array $had, array $has): ?string
+    {
+        $b = $blocks[$key];
+        $x = $has[$key];
+        $start = $x['st'][0]['start'] ?? null;
+        if ($b['confirm'] !== '' && ($x['pre'] ?? '') !== 'Yes') {
+            return "confirm first: {$b['confirm']}.";
+        }
+        $others = array_filter($blocks, fn($o, $k) => $o['ri'] === $b['ri'] && $k !== $key, ARRAY_FILTER_USE_BOTH);
+        if ($b['t'] === 'dis') {
+            foreach ($others as $k => $o) {
+                $end = $has[$k]['st'][$o['stages'] - 1]['end'] ?? null;
+                if ($o['t'] === 'wfi' && (!$this->done($o, $has[$k] ?? null) || (!$this->done($o, $had[$k] ?? null) && !$this->before($end, $start)))) {
+                    return 'clean the area with WFI before the disinfection.';
+                }
+            }
+            $agent = $this->text($x['dis'] ?? '');
+            if (!in_array($agent, $format['disinfectants'], true) || mb_strlen(trim($this->text($x['dlot'] ?? ''))) < 3) {
+                return 'enter the disinfectant used and the batch number of its solution.';
+            }
+            [$last, $day] = $this->lastDisinfectant($new, $b['ri']);
+            if ($last === $agent && mb_strlen(trim($this->text($x['disWhy'] ?? ''))) < 10) {
+                return "$agent was used in this room on $day. Rotate the disinfectant, or give the reason for using it again (at least ten characters).";
+            }
+        }
+        if ($b['t'] === 'fin') {
+            $open = array_filter($others, fn($o, $k) => !$this->closed($has[$k] ?? null) || (!$this->closed($had[$k] ?? null)
+                && !$this->before(($has[$k]['chk'] ?? null ?: $has[$k]['na'] ?? null)['when'] ?? null, $start)), ARRAY_FILTER_USE_BOTH);
+            if ($open) {
+                return 'finish and check the other cleaning of the room before the SS accessories and floor: ' . implode('; ', array_column($open, 'title')) . '.';
+            }
+        }
+        return null;
+    }
+
+    /** The disinfectant used in this room in the cleaning record before this one, and its date. */
+    private function lastDisinfectant(array $new, int $room): array
+    {
+        $earlier = array_filter($this->rows('lfRecs'), fn($r) => ($r['kind'] ?? '') === 'cln' && ($r['id'] ?? null) !== ($new['id'] ?? null) && ($r['date'] ?? null) !== ($new['date'] ?? null));
+        usort($earlier, fn($p, $q) => parseDay($q['date'] ?? null) <=> parseDay($p['date'] ?? null));
+        foreach (is_array($earlier[0]['bl'] ?? null) ? $earlier[0]['bl'] : [] as $key => $x) {
+            if ((int) $key === $room && !empty($x['dis'])) {
+                return [$x['dis'], $this->text($earlier[0]['date'] ?? '')];
+            }
+        }
+        return [null, ''];
+    }
+
+    private function closed(mixed $block): bool
+    {
+        return !empty($block['chk']) || !empty($block['na']);
+    }
+
+    /** Every stage of the block is signed as done. */
+    private function done(array $b, mixed $block): bool
+    {
+        $stages = $this->items(is_array($block) ? $block : null, 'st');
+        return count($stages) === $b['stages'] && !array_filter($stages, fn($s) => empty($s['end']));
+    }
+
+    /** Two times in one save come from one device, so they can be compared. */
+    private function before(mixed $first, mixed $then): bool
+    {
+        [$first, $then] = [strtotime($this->text($first)), strtotime($this->text($then))];
+        return $first !== false && $then !== false && $first <= $then;
+    }
+
+    private function cleans(string $who): bool
+    {
+        return ($this->can)($who, 'raise') || ($this->can)($who, 'execute');
     }
 
     // ---- helpers
