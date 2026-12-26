@@ -397,7 +397,7 @@ function currentUser(PDO $db): array
     $known = is_array($u) ? array_merge([$u['pwH'] ?? ''], $u['pwHist'] ?? []) : [];
     $reset = is_array($u) && !empty($u['mustChange']) && ($u['pwH'] ?? '') !== $s['password_hash'];
     if (!$known || empty($u['active']) || $reset || !in_array($s['password_hash'], $known, true)) {
-        throw new ApiError(401, 'Sign in first');
+        throw new ApiError(401, bearer() === '' ? 'Sign in first' : 'Your session has ended. Sign in again.');
     }
     return ['login' => $s['user_login'], 'name' => (string) $u['name'], 'roles' => $u['roles'] ?? []];
 }
