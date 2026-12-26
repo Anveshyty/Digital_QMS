@@ -309,7 +309,8 @@ function readJson(PDO $db, string $id): mixed
 }
 
 /** Saves rows in one transaction. A row based on an older version is not saved; its current content is returned as a conflict. */
-function save(PDO $db, array $docs, array $user, ?string $ip): array
+/** $together: when someone else changed one of these records, none is saved, and the app puts both changes together and sends them again. */
+function save(PDO $db, array $docs, array $user, ?string $ip, bool $together = false): array
 {
     $saved = [];
     $conflicts = [];
@@ -345,6 +346,14 @@ function save(PDO $db, array $docs, array $user, ?string $ip): array
             || ($d['k'] === 'dvRecs' && $d['t'] === 'R' && !$d['base'] && !empty((json_decode($d['j'], true) ?: [])['bp'])));
         $entry = array_filter($docs, fn($d) => $d['k'] === 'bpBatch' && $d['t'] === 'R' && !$d['del'] && $d['base']) ? array_filter($docs, $linked) : [];
         $hold = (bool) array_filter($entry, fn($d) => $isStale($d, findRow($db, $d['id'])));
+        if ($together && array_filter($docs, fn($d) => ($d['t'] === 'R' || $d['t'] === 'V') && $isStale($d, findRow($db, $d['id'])))) {
+            foreach ($docs as $i => $d) {
+                if ($d['t'] !== 'L' && !$isStale($d, findRow($db, $d['id']))) {
+                    $held[] = $d['id'];
+                    unset($docs[$i]);
+                }
+            }
+        }
         foreach ($docs as $d) {
             if ($rules?->converts($d['k']) && !array_key_exists($d['k'], $blocked)) {
                 $blocked[$d['k']] = whyNotAll($db, $rules, array_filter($docs, fn($x) => $x['k'] === $d['k']), $isStale);
@@ -696,11 +705,12 @@ function main(): never
                 sendDocs($db, (int) ($_GET['since'] ?? 0));
             case 'PUT /docs':
                 $user = currentUser($db);
-                $docs = requestBody()['docs'] ?? null;
+                $body = requestBody();
+                $docs = $body['docs'] ?? null;
                 if (!is_array($docs) || !$docs || count($docs) > 20000) {
                     throw new ApiError(400, 'Send between 1 and 20000 documents.');
                 }
-                reply(200, save($db, array_map('checkDoc', $docs), $user, $ip));
+                reply(200, save($db, array_map('checkDoc', $docs), $user, $ip, !empty($body['together'])));
         }
         throw new ApiError(404, 'Not found');
     } catch (ApiError $e) {

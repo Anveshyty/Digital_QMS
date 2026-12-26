@@ -1701,6 +1701,125 @@ rsMixLines(kind, b, m, t, out, clash, notes, eachHist) {
     return Object.assign({}, h, { text: 'Line ' + left.map(num).join(', ') + (w[2] ? ' corrected as line ' + num(+w[2]) : '') + h.text.slice(w[0].length) });
   });
 }
+// Every other record, list and setting. Two changes go together when they touch different parts. When both touched the same
+// part, or one of them moved the record on or signed for it, the saved one stays, and my whole change to that record, with
+// what I changed together with it, is taken back: a signature stands only for what the person saw.
+rsMixRest(list, dirty, refused) {
+  const OWN = ['bpBatch', 'bpLots', 'bpEqSt', 'lbBook', 'fdLogs']; const QUIET = ['uiPref', 'vlFav', 'vlRecent', 'pvLog', 'alFail', 'uaFail', 'sbLog', 'sbExp', 'agRuns', 'agSess', 'agMem', 'agRem', 'agProp'];
+  const res = { docs: {}, set: {}, notes: [] }; const sent = this.rsSent; const J = JSON.stringify; const same = (x, y) => J(x) === J(y);
+  const got = {}; list.forEach((d) => { if (d && d.id && (d.t === 'R' || d.t === 'V') && !d.gone && !d.del && refused.indexOf(d.id) < 0) got[d.id] = d; });
+  const ids = Object.keys(dirty).filter((id) => (dirty[id].t === 'R' || dirty[id].t === 'V') && refused.indexOf(id) < 0);
+  const old = (id) => { const d = got[id] || this.rsDocs[id]; return d && !d.del ? d : null; };
+  const fresh = (id) => dirty[id].t === 'R' && sent[id] === undefined; const taken = ids.filter((id) => fresh(id) && old(id) && old(id).j !== dirty[id].j);
+  if (!taken.length && !ids.some((id) => got[id])) return res;
+  const mine = {}; ids.forEach((id) => { mine[id] = dirty[id].j; });
+  const own = (id) => OWN.indexOf(dirty[id].k) >= 0 || (dirty[id].k === 'lfRecs' && ['cln', 'use', 'nvpc'].indexOf(JSON.parse(mine[id]).kind) >= 0);
+  const name = (id) => { const r = JSON.parse(mine[id]); const c = (this.sbCatalog ? this.sbCatalog()[dirty[id].k] : null) || []; return dirty[id].t === 'V' ? 'A list or setting in ' + (c[1] || dirty[id].k) : String(r.id || r.num || r.name || r.batch || r.code || r.line || r.key || r.eq || dirty[id].r); };
+  // counters: the higher one. A number that both of us took goes to the saved record, and mine takes the next one.
+  const counters = Object.keys(dirty).filter((id) => /^V~[A-Za-z]*(Next|Num)$/.test(id) && mine[id] && /^[-\d]+$|^\{("[^"]*":|[-\d{},])*\}$/.test(mine[id]));
+  const higher = (m, t) => (typeof m === 'number' && typeof t === 'number' ? Math.max(m, t) : (m && t && typeof m === 'object' && typeof t === 'object' && !Array.isArray(m) ? Object.keys(Object.assign({}, t, m)).reduce((o, k) => { o[k] = m[k] === undefined ? t[k] : (t[k] === undefined ? m[k] : higher(m[k], t[k])); return o; }, {}) : t));
+  const lost = {}; const why = {};
+  taken.forEach((id) => {
+    const k = dirty[id].k; const r = JSON.parse(mine[id]); if (k === 'dvRecs' && r.bp) return;
+    const w = /^(.*?)(\d+)$/.exec(String(r.id || '')); const n0 = w ? +w[2] : 0; let counted = false;
+    // my counters that passed this number
+    const own1 = this.rsNumOf = this.rsNumOf || {}; const past = (v, b0, at) => { if (typeof v === 'number') { if (v > n0 && !(b0 > n0)) { counted = true; (own1[k] = own1[k] || {})[at.join('.')] = at; } } else Object.keys(v).forEach((x) => past(v[x], (b0 || {})[x], at.concat(x))); };
+    counters.forEach((c) => past(JSON.parse(mine[c]), JSON.parse(sent[c] || '0'), [c]));
+    if (!w || id !== 'R~' + k + '~' + this.rsEnc(r.id) || (!counted && !/-\d{2,4}-\d{3,}$/.test(r.id)) || k === 'bpLots') { lost[id] = 1; return; }
+    const pre = 'R~' + k + '~'; let n = n0; const used = (x) => this.rsDocs[pre + this.rsEnc(x)] || got[pre + this.rsEnc(x)] || mine[pre + this.rsEnc(x)]; let to; do { n += 1; to = w[1] + String(n).padStart(w[2].length, '0'); } while (used(to));
+    // only in what I added: the saved parts can name the other person's record
+    const ren = (v, o) => {
+      if (v === undefined || J(v).indexOf(r.id) < 0 || same(v, o)) return v; if (typeof v === 'string') return v.split(r.id).join(to);
+      if (Array.isArray(v)) { const had = {}; (Array.isArray(o) ? o : []).forEach((y) => { had[J(y)] = (had[J(y)] || 0) + 1; }); return v.map((y) => { if (had[J(y)]) { had[J(y)] -= 1; return y; } return ren(y, y && y.id !== undefined && y.id !== r.id && Array.isArray(o) ? o.find((z) => z && z.id === y.id) : undefined); }); }
+      return Object.keys(v).reduce((q, x) => { q[x] = ren(v[x], o && typeof o === 'object' ? o[x] : undefined); return q; }, {});
+    };
+    Object.keys(mine).forEach((x) => { if (!mine[x] || mine[x].indexOf(r.id) < 0 || (x !== id && taken.indexOf(x) >= 0 && x.indexOf(pre) === 0)) return; mine[x] = J(ren(JSON.parse(mine[x]), x !== id && sent[x] !== undefined ? JSON.parse(sent[x]) : undefined)); });
+    // the counter of these records goes past the new number, also when it was saved before (a number lost twice in a row)
+    Object.values(own1[k] || {}).forEach((at) => {
+      const c = at[0]; if (!mine[c]) { const d = old(c); if (!d) return; mine[c] = d.j; dirty[c] = { id: c, k: c.slice(2), t: 'V', j: d.j }; ids.push(c); counters.push(c); }
+      const up = (v, i) => (i === at.length ? Math.max(+v || 0, n + 1) : Object.assign({}, v, { [at[i]]: up((v || {})[at[i]], i + 1) })); mine[c] = J(up(JSON.parse(mine[c]), 1));
+    });
+    const nid = pre + this.rsEnc(to); mine[nid] = mine[id]; mine[id] = null; dirty[nid] = Object.assign({}, dirty[id], { id: nid, r: to, j: mine[nid] }); ids.push(nid); res.docs[id] = null; res.docs[nid] = mine[nid];
+    res.notes.push('Your new record is ' + to + ', because someone else created ' + r.id + ' at the same moment.');
+  });
+  const live = ids.filter((id) => mine[id]); const out = {};
+  live.forEach((id) => {
+    if (own(id) || !got[id] || lost[id]) return; if (sent[id] === undefined) { if (dirty[id].t === 'V' || got[id].j !== mine[id]) lost[id] = 1; return; }
+    const m = JSON.parse(mine[id]); const t = JSON.parse(got[id].j); const b = JSON.parse(sent[id]);
+    if (counters.indexOf(id) >= 0) { out[id] = higher(m, t); return; }
+    const x = this.rsMixVal(b, m, t, true); if (x === undefined || !this.rsStock(x, dirty[id].k, got)) lost[id] = 1; else out[id] = x;
+  });
+  // what I changed in one go with a change that is taken back: records that name each other
+  const count = (j, x) => (j || '').split(x).length; const key = (id) => { const r = JSON.parse(mine[id] || dirty[id].j); return dirty[id].t === 'R' && r.id && String(r.id).length > 4 ? String(r.id) : null; };
+  const names = (x, id) => { const a = key(id); return !!a && x !== id && count(mine[x], a) > count(sent[x], a); };
+  const direct = Object.keys(lost); const all = live.filter((id) => !own(id) || (dirty[id].k === 'bpBatch' && fresh(id)));
+  for (let more = true; more;) { more = false; all.forEach((x) => { if (lost[x] || dirty[x].t === 'V' || (fresh(x) && JSON.parse(mine[x]).f)) return; const y = Object.keys(lost).find((id) => names(x, id) || names(id, x)); if (y) { lost[x] = 1; why[x] = y; more = true; } }); }
+  // a hold on a batch goes with the record that set or removed it
+  live.filter((id) => dirty[id].k === 'bpBatch' && !fresh(id)).forEach((id) => {
+    const b = JSON.parse(sent[id]); const m = JSON.parse(mine[id]); const n0 = b.hist.length; const rid = Object.keys(lost).map(key).filter((x) => x);
+    const keep = m.hist.slice(n0).filter((h) => !(/^(Put on hold|Hold removed|Rejected)\. /.test(h.text) && rid.some((x) => h.text.indexOf(x) >= 0))); if (keep.length === m.hist.length - n0) return;
+    mine[id] = J(Object.assign({}, m, { status: b.status, disp: b.disp, hist: b.hist.concat(keep) }));
+  });
+  live.forEach((id) => {
+    const V = dirty[id].t === 'V';
+    if (lost[id]) { const t = old(id); if (V) res.set[dirty[id].k] = JSON.parse(t.j); res.docs[id] = t && !(fresh(id) && !old(id)) ? t.j : null; return; }
+    if (out[id] !== undefined) { if (V) res.set[dirty[id].k] = out[id]; res.docs[id] = J(out[id]); return; }
+    if (mine[id] !== dirty[id].j) { if (own(id)) dirty[id] = Object.assign({}, dirty[id], { j: mine[id] }); res.docs[id] = mine[id]; if (V) res.set[dirty[id].k] = JSON.parse(mine[id]); if (own(id) && got[id]) delete res.docs[id]; }
+  });
+  const told = direct.filter((id) => QUIET.indexOf(dirty[id].k) < 0); const also = Object.keys(why).map(name);
+  if (told.length) res.notes.push(told.map(name).join(', ') + (told.length > 1 ? ' were' : ' was') + ' changed by someone else at the same moment, so your change is not saved' + (also.length ? ', and neither is what belongs to it (' + also.join(', ') + ')' : '') + '. Look at the change, and repeat yours if it is still needed.');
+  return res;
+}
+// The stock of a sample or a cell bank after two people took from it, and issue numbers that are given once.
+rsStock(r, k, got) {
+  if (['csSamples', 'cbBank'].indexOf(k) < 0 || !Array.isArray(r.moves)) return true;
+  if (r.moves.reduce((n, m) => n + (['Collected', 'Banked', 'Returned'].indexOf(m.type) >= 0 ? +m.qty : -m.qty), 0) < 0) return false;
+  if (k !== 'cbBank') return true;
+  const mine = r.moves.filter((m) => !/^M\d+$/.test(m.id)).map((m) => m.id); const D = Object.assign({}, this.rsDocs, got);
+  return !Object.keys(D).some((id) => D[id].k === k && D[id].t === 'R' && !D[id].del && D[id].r !== r.id && JSON.parse(D[id].j).moves.some((m) => mine.indexOf(m.id) >= 0));
+}
+// One value: undefined when both changed the same thing.
+rsMixVal(b, m, t, top) {
+  const same = (x, y) => JSON.stringify(x) === JSON.stringify(y); if (same(m, b) || same(m, t)) return t; if (same(t, b)) return m;
+  const plain = (v) => !!v && typeof v === 'object' && !Array.isArray(v); const NO = undefined;
+  if (Array.isArray(m) && Array.isArray(t) && (b === undefined || Array.isArray(b))) return this.rsMixList(b || [], m, t);
+  if (![b, m, t].every(plain)) return NO;
+  const entry = (v) => (v.when !== undefined || v.who !== undefined) && v.hist === undefined && v.status === undefined; if (!top && [b, m, t].some(entry)) return NO;
+  const isHist = (k) => (k === 'hist' || k === 'log') && [b, m, t].every((r) => Array.isArray(r[k])); const keys = Object.keys(Object.assign({}, t, m)).concat(Object.keys(b).filter((k) => !(k in t) && !(k in m)));
+  const cm = keys.filter((k) => !isHist(k) && !same(m[k], b[k]) && !same(m[k], t[k])); const ct = keys.filter((k) => !isHist(k) && !same(t[k], b[k]) && !same(t[k], m[k]));
+  // a state, a decision or a signature for the whole
+  const SIGN = /^(status|pstatus|stage|step|disp|result|void|eff|hold|held|recons|dest|qa|qaBy|smBy|ap|apBy|apOn|rv|rv1|rv2|rev|dh|ver|verBy|rel|decBy|fin|sigs?|.*Approver|(closed|issued|retrieved|released|qualified)(By|On)?)$/;
+  const nested = (x, y) => plain(x) && Object.keys(x).some((k) => /^(ver|qa|rv|rev|ap|chk)$/.test(k) && x[k] && !same(x[k], (y || {})[k]));
+  const signs = (L, r) => L.some((k) => SIGN.test(k) || nested(r[k], b[k]));
+  const moved = (r) => signs(keys.filter((k) => !isHist(k) && !same(r[k], b[k])), r);
+  if ((ct.length && moved(m)) || (cm.length && moved(t))) return NO;
+  const out = {}; let bad = false;
+  keys.forEach((k) => {
+    if (isHist(k)) { const w = {}; t[k].slice(b[k].length).forEach((h) => { const j = JSON.stringify(h); w[j] = (w[j] || 0) + 1; }); out[k] = t[k].concat(m[k].slice(b[k].length).filter((h) => { const j = JSON.stringify(h); if (w[j]) { w[j] -= 1; return false; } return true; })); return; }
+    if (cm.indexOf(k) < 0) { if (k in t) out[k] = t[k]; return; } if (ct.indexOf(k) < 0) { if (k in m) out[k] = m[k]; return; }
+    const v = this.rsMixVal(b[k], m[k], t[k]); if (v === NO) bad = true; else out[k] = v;
+  });
+  return bad ? NO : out;
+}
+rsMixList(b, m, t) {
+  const J = JSON.stringify; const L = [b, m, t]; const plain = (v) => !!v && typeof v === 'object' && !Array.isArray(v); const all = b.concat(m, t); const NO = undefined;
+  const grew = (x) => x.length >= b.length && J(x.slice(0, b.length)) === J(b); const uniq = (f) => L.every((x) => new Set(x.map(f)).size === x.length);
+  if (all.every(plain)) {
+    const ok = (v) => (typeof v === 'string' && v !== '') || typeof v === 'number';
+    const by = [['id'], ['id', 'ver'], ['num', 'ver'], ['key'], ['code'], ['no'], ['n'], ['k'], ['login'], ['v'], ['v', 'parent'], ['name'], ['batch'], ['person']].find((K) => all.every((x) => ok(x[K[0]])) && uniq((x) => K.map((k) => x[k]).join('|')));
+    if (by) {
+      const f = (x) => by.map((k) => x[k]).join('|'); const map = (x) => new Map(x.map((y) => [f(y), y])); const B = map(b); const M = map(m); const T = map(t); const out = []; let bad = false;
+      const order = (x) => x.map(f).filter((k) => B.has(k) && M.has(k) && T.has(k)).join('\n'); const mo = order(m) !== order(b); const to = order(t) !== order(b); if (mo && order(m) !== order(t)) return NO; if (to && order(m) !== order(b) && order(m) !== order(t)) return NO;
+      T.forEach((y, k) => { const x = M.get(k); const z = B.get(k); if (x === undefined) { if (z === undefined) out.push(y); else if (J(y) !== J(z)) bad = true; return; } if (z === undefined) { if (J(x) !== J(y)) bad = true; out.push(y); return; } const v = this.rsMixVal(z, x, y); if (v === NO) bad = true; out.push(v); });
+      M.forEach((x, k) => { if (T.has(k)) return; const z = B.get(k); if (z === undefined) out.push(x); else if (J(x) !== J(z)) bad = true; });
+      return bad ? NO : out;
+    }
+  }
+  if (grew(m) && grew(t)) return t.concat(m.slice(b.length));
+  if (all.every((x) => typeof x === 'string' || typeof x === 'number') && uniq((x) => x) && J(b.filter((x) => m.indexOf(x) >= 0)) === J(m.filter((x) => b.indexOf(x) >= 0))) return t.filter((x) => m.indexOf(x) >= 0 || b.indexOf(x) < 0).concat(m.filter((x) => b.indexOf(x) < 0 && t.indexOf(x) < 0));
+  if (m.length === b.length && t.length === b.length) { const out = b.map((x, i) => this.rsMixVal(x, m[i], t[i])); return out.some((x) => x === NO) ? NO : out; }
+  return NO;
+}
 // A batch record and what is saved with its steps: the material lots, the use of the equipment and the deviations raised
 // automatically. An entry that cannot be kept takes its material, use and deviation back with it.
 rsMixLinked(list, dirty, refused) {
@@ -1853,9 +1972,11 @@ const mixed = this.rsMixed = {}; let clash = []; let notes = [];
 const o = opts || {}; const keys = {};
 const plan = this.rsPlan(this.stSnap()); const dirty = {};
 if (o.force !== 'all') Object.keys(plan.docs).forEach((id) => { const d = plan.docs[id]; if (this.rsSent[id] !== d.j && (this.rsSent[id] !== undefined || d.t === 'R')) dirty[id] = d; });
-const linked = this.rsMixLinked(list, dirty, o.refused || []); clash = linked.clash; notes = linked.notes;
+list.forEach((d) => { if (d && d.t === 'R' && (this.rsWay || {})[d.id] === d.j && dirty[d.id]) { this.rsSent[d.id] = d.j; if (dirty[d.id].j === d.j) delete dirty[d.id]; } });
+const rest = this.rsMixRest(list, dirty, o.refused || []);
+const linked = this.rsMixLinked(list, dirty, o.refused || []); clash = linked.clash; notes = linked.notes.concat(rest.notes); linked.docs = Object.assign({}, rest.docs, linked.docs);
 list.forEach((d) => { if (!d || !d.id) return; if (linked.docs[d.id] !== undefined) { mixed[d.id] = 1; this.rsDocs[d.id] = d; this.rsSent[d.id] = d.j; keys[d.k] = 1; return; } if (['lfRecs', 'lbBook', 'fdLogs'].indexOf(d.k) >= 0 && d.t === 'R' && dirty[d.id] && !d.gone && !d.del && this.rsSent[d.id] !== undefined && (o.refused || []).indexOf(d.id) < 0) { const x = this.rsMix(d.k, this.rsSent[d.id], dirty[d.id].j, d.j); if (x) { mixed[d.id] = 1; clash = clash.concat(x.clash); notes = notes.concat(x.notes); this.rsDocs[d.id] = d; this.rsSent[d.id] = d.j; keys[d.k] = 1; if (x.j === d.j) delete dirty[d.id]; else { dirty[d.id] = Object.assign({}, dirty[d.id], { j: x.j }); if (this.rsBusy) this.rsAgain = true; else this.rsDirty(); } return; } } if (d.gone) delete this.rsDocs[d.id]; else this.rsDocs[d.id] = d; if (d.k) keys[d.k] = 1; if (!d.gone && !dirty[d.id]) this.rsSent[d.id] = d.del ? undefined : d.j; if (o.force && dirty[d.id]) { delete dirty[d.id]; this.rsSent[d.id] = d.del ? undefined : d.j; } });
-Object.keys(linked.docs).forEach((id) => { const j = linked.docs[id]; const k = id.split('~')[1]; keys[k] = 1; if (j === null || j === this.rsSent[id]) delete dirty[id]; else dirty[id] = Object.assign({ id, k, t: 'R' }, dirty[id], { j }); if (this.rsBusy) this.rsAgain = true; else this.rsDirty(); });
+Object.keys(linked.docs).forEach((id) => { const j = linked.docs[id]; const k = id.split('~')[1]; keys[k] = 1; if (id[0] === 'V' && rest.set[k] === undefined) return; if (j === null || j === this.rsSent[id]) delete dirty[id]; else dirty[id] = Object.assign({ id, k, t: 'R' }, dirty[id], { j }); if (this.rsBusy) this.rsAgain = true; else this.rsDirty(); });
 const patch = {}; let audit = null;
 Object.keys(keys).forEach((k) => {
 const r = this.rsRead(k); if (!r.ok) return; let v = r.v;
@@ -1867,6 +1988,7 @@ const cur = k === '_audit' ? this.auditLive : this.state[k];
 if (JSON.stringify(cur) === JSON.stringify(v)) return;
 if (k === '_audit') audit = v; else patch[k] = v;
 });
+Object.assign(patch, rest.set);
 if (linked.next) patch.dvNext = linked.next;
 if (audit) this.auditLive = audit;
 if (Object.keys(patch).length) { try { this.stMerge(patch); } catch (e) { } this.stOrig(patch); }
@@ -1910,7 +2032,7 @@ Object.keys(plan.docs).forEach((id) => { const d = plan.docs[id]; if (this.rsSen
 Object.keys(this.rsDocs).forEach((id) => { const d = this.rsDocs[id]; if (d.del || plan.docs[id] || !plan.kind[d.k]) return; if ((d.t === 'R' || d.t === 'O') || (d.t === 'V' && plan.kind[d.k] !== 'V')) out.push({ id, k: d.k, t: d.t, r: d.r, j: d.j, n: 0, del: true, v: d.v || 0 }); });
 out.sort((a, b) => (a.t === 'O' ? 1 : 0) - (b.t === 'O' ? 1 : 0));
 if (out.length) {
-const res = await this.rsB.put(out, by);
+this.rsWay = {}; out.forEach((d) => { if (d.t === 'R') this.rsWay[d.id] = d.j; }); const res = await this.rsB.put(out, by);
 (res.docs || []).forEach((d) => { this.rsDocs[d.id] = d; this.rsSent[d.id] = d.del ? undefined : d.j; wrote++; });
 if (res.conflicts && res.conflicts.length) { this.rsApply(res.conflicts, { force: true, refused: (res.refused || []).map((x) => x.id) }); res.conflicts = res.conflicts.filter((d) => !this.rsMixed[d.id]); if ((res.held || []).length) this.rsAgain = true; (res.refused || []).forEach((x) => { if (x.id.indexOf('L~') === 0 && plan.docs[x.id]) this.rsSent[x.id] = plan.docs[x.id].j; }); if (res.refused && res.refused.length) this.rsTell('Not saved: ' + res.refused[0].reason + (res.refused.length > 1 ? ' (' + res.refused.length + ' records)' : '') + ' The saved version is shown.' + (this.rsNote ? ' ' + this.rsNote : '')); else if (res.conflicts.length) this.stStatus('Saved, except ' + res.conflicts.length + ' record' + (res.conflicts.length === 1 ? '' : 's') + ' changed by someone else at the same moment. Their version is shown; repeat your change if it is still needed.', false); }
 else if (wrote) this.stStatus('Saved to ' + ({ hosted: 'the shared storage', local: "this computer's database", api: 'the eQMS server' }[this.rsModeNow]) + ' at ' + this.stClock() + ' (' + wrote + ' row' + (wrote === 1 ? '' : 's') + ').', true);
@@ -2017,7 +2139,7 @@ const poll = async () => { try { const k = await call('GET', '/docs?since=' + Ma
 timer = setTimeout(poll, 4000); this.rsStop = () => clearTimeout(timer);
 return j.docs || [];
 },
-put: async (docs) => { docs = docs.slice().sort((a, b) => (b.k === 'alSigLog' ? 1 : 0) - (a.k === 'alSigLog' ? 1 : 0)); const groups = []; let g = []; let sz = 0; docs.forEach((d) => { const l = (d.j || '').length + 200; if (g.length && sz + l > 6000000) { groups.push(g); g = []; sz = 0; } g.push(d); sz += l; }); if (g.length) groups.push(g); const out = { docs: [], conflicts: [], refused: [], held: [] }; for (const gr of groups) { const j = await call('PUT', '/docs', { docs: gr.map((d) => ({ id: d.id, k: d.k, t: d.t, r: d.r, j: d.j, n: d.n || 0, del: !!d.del, base: d.v || 0 })) }); seq = Math.max(seq, j.seq || 0); out.docs = out.docs.concat(j.docs || []); out.conflicts = out.conflicts.concat(j.conflicts || []); out.refused = out.refused.concat(j.refused || []); out.held = out.held.concat(j.held || []); } return out; }
+put: async (docs) => { docs = docs.slice().sort((a, b) => (b.k === 'alSigLog' ? 1 : 0) - (a.k === 'alSigLog' ? 1 : 0)); const groups = []; let g = []; let sz = 0; docs.forEach((d) => { const l = (d.j || '').length + 200; if (g.length && sz + l > 6000000) { groups.push(g); g = []; sz = 0; } g.push(d); sz += l; }); if (g.length) groups.push(g); const out = { docs: [], conflicts: [], refused: [], held: [] }; for (const gr of groups) { const j = await call('PUT', '/docs', { together: true, docs: gr.map((d) => ({ id: d.id, k: d.k, t: d.t, r: d.r, j: d.j, n: d.n || 0, del: !!d.del, base: d.v || 0 })) }); seq = Math.max(seq, j.seq || 0); out.docs = out.docs.concat(j.docs || []); out.conflicts = out.conflicts.concat(j.conflicts || []); out.refused = out.refused.concat(j.refused || []); out.held = out.held.concat(j.held || []); } return out; }
 };
 }
 async rsApiSignIn(id, pw) {
