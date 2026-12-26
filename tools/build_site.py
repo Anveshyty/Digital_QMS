@@ -67,6 +67,52 @@ PATCHES = [
     ('uaLog: 1, rmLog: 1, icRetLog: 1, nmCfgLog: 1 }', 'uaLog: 1, rmLog: 1, icRetLog: 1, nmCfgLog: 1, lbBlk: 1 }'),
     ('lbBlk: (s.lbBlk || []).concat([{ when: today, book: sel.id, who: actor.name, kind, text: m }])',
      'lbBlk: (this.state.lbBlk || []).concat([{ when: today, book: sel.id, who: actor.name, kind, text: m, at: new Date().toISOString() }])'),
+    # Two people in one cleaning record: put together what each of them added since the version that both started from,
+    # and save the result. Only where both signed the same step does the saved version stay, and the app says so.
+    ('rsApply(list, opts) {\n',
+     'rsMix(baseJ, mineJ, theirsJ) {\n'
+     'let base; let mine; let their; try { base = JSON.parse(baseJ); mine = JSON.parse(mineJ); their = JSON.parse(theirsJ); } catch (e) { return null; }\n'
+     'if (!base || !mine || !their || [base, mine, their].some((r) => r.kind !== \'cln\' || !r.bl || !Array.isArray(r.hist))) return null;\n'
+     'const same = (a, b) => JSON.stringify(a) === JSON.stringify(b); const ticks = (b) => ((b || {}).st || []).reduce((n, y) => n + ((y || {}).n || 0), 0);\n'
+     'const join = (t, m) => {\n'
+     'const ts = t.st || []; const ms = m.st || [];\n'
+     'if (t.na || m.na || (ts.length && ms.length && [\'dis\', \'dlot\'].some((k) => (t[k] || \'\') !== (m[k] || \'\'))) || (t.chk && m.chk && !same(t.chk, m.chk)) || ts.some((y, i) => y.end && ms[i] && ms[i].end && (y.end !== ms[i].end || y.by !== ms[i].by))) return null;\n'
+     'const st = (ts.length > ms.length ? ts : ms).map((z, i) => { const a = ts[i]; const b = ms[i]; return a && b ? { n: Math.max(a.n, b.n), start: a.start, end: a.end || b.end, by: a.end ? a.by : b.by } : (a || b); });\n'
+     'return Object.assign({}, m, t, { st }, t.chk || m.chk ? { chk: t.chk || m.chk } : {});\n'
+     '};\n'
+     '// my new lines of the history that the saved version does not have yet\n'
+     'const have = {}; their.hist.slice(base.hist.length).forEach((h) => { const j = JSON.stringify(h); have[j] = (have[j] || 0) + 1; });\n'
+     'let add = mine.hist.slice(base.hist.length).filter((h) => { const j = JSON.stringify(h); if (have[j]) { have[j] -= 1; return false; } return true; });\n'
+     'const bl = Object.assign({}, their.bl); const clash = []; const R = this.lfClnRooms();\n'
+     'Object.keys(mine.bl).forEach((k) => {\n'
+     'const b = base.bl[k]; const m = mine.bl[k]; const t = their.bl[k]; if (same(m, b)) return;\n'
+     'if (t === undefined || same(t, b)) { bl[k] = m; return; }\n'
+     'const p = k.split(\'.\'); const name = R[+p[0]].room + \', \' + R[+p[0]].blocks[+p[1]].title; const x = same(m, t) ? t : join(t, m); const of = (h) => String(h.text).indexOf(name + \': \') === 0;\n'
+     'if (!x) { clash.push(name); add = add.filter((h) => !of(h)); return; }\n'
+     'bl[k] = x; let extra = add.filter((h) => of(h) && String(h.text).indexOf(name + \': ticked \') === 0).length - (ticks(x) - ticks(t));\n'
+     'add = add.filter((h) => { if (extra > 0 && of(h) && String(h.text).indexOf(name + \': ticked \') === 0) { extra -= 1; return false; } return true; });\n'
+     '});\n'
+     'const out = Object.assign({}, their, { bl });\n'
+     'const all = R.every((r0, i) => r0.blocks.every((b0, j) => [\'Checked\', \'Not applicable\'].indexOf(this.lfBlkState(out, i, j)) >= 0));\n'
+     'if (their.status === \'In progress\' && all) { out.status = \'Completed\'; if (!add.some((h) => / Record completed\\.$/.test(h.text))) add.push({ when: this.alStamp(), who: this.uaCur().name, text: \'All blocks are done and checked. Record completed.\' }); }\n'
+     'else add = add.map((h) => (/ Record completed\\.$/.test(h.text) ? Object.assign({}, h, { text: h.text.replace(/ Record completed\\.$/, \'\') }) : h));\n'
+     'out.hist = their.hist.concat(add); return { j: JSON.stringify(out), clash };\n'
+     '}\n'
+     'rsApply(list, opts) {\nconst mixed = this.rsMixed = {}; let clash = [];\n'),
+    ('list.forEach((d) => { if (!d || !d.id) return; if (d.gone) delete this.rsDocs[d.id];',
+     'list.forEach((d) => { if (!d || !d.id) return; '
+     'if (d.k === \'lfRecs\' && d.t === \'R\' && dirty[d.id] && !d.gone && !d.del && this.rsSent[d.id] !== undefined && (o.refused || []).indexOf(d.id) < 0) { '
+     'const x = this.rsMix(this.rsSent[d.id], dirty[d.id].j, d.j); if (x) { mixed[d.id] = 1; clash = clash.concat(x.clash); this.rsDocs[d.id] = d; this.rsSent[d.id] = d.j; keys[d.k] = 1; '
+     'if (x.j === d.j) delete dirty[d.id]; else { dirty[d.id] = Object.assign({}, dirty[d.id], { j: x.j }); if (this.rsBusy) this.rsAgain = true; else this.rsDirty(); } return; } } '
+     'if (d.gone) delete this.rsDocs[d.id];'),
+    ('else if (audit) this.stOrig({ stTick: (this.state.stTick || 0) + 1 });\nreturn Object.keys(patch).length',
+     'else if (audit) this.stOrig({ stTick: (this.state.stTick || 0) + 1 });\n'
+     'if (clash.length) this.rsTell(\'Someone else recorded the same step at the same moment: \' + clash.join(\'; \') + \'. Their entry is kept. Look at it, and repeat yours if it is still needed.\');\n'
+     'return Object.keys(patch).length'),
+    ('this.rsApply(res.conflicts, { force: true });', 'this.rsApply(res.conflicts, { force: true, refused: (res.refused || []).map((x) => x.id) }); res.conflicts = res.conflicts.filter((d) => !this.rsMixed[d.id]);'),
+    ("else this.stStatus('Saved, except ' + res.conflicts.length", "else if (res.conflicts.length) this.stStatus('Saved, except ' + res.conflicts.length"),
+    # An answer that was on its way while a newer version was saved is out of date.
+    ('filter((d) => (this.rsDocs[d.id] || {}).v !== d.v)', 'filter((d) => !((this.rsDocs[d.id] || {}).v >= d.v))'),
 ]
 
 

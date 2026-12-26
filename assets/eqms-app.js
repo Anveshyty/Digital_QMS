@@ -1617,11 +1617,40 @@ return { ok: true, v: out };
 if (V) { try { return { ok: true, v: JSON.parse(V.j) }; } catch (e) { return { ok: false }; } }
 return { ok: false };
 }
+rsMix(baseJ, mineJ, theirsJ) {
+let base; let mine; let their; try { base = JSON.parse(baseJ); mine = JSON.parse(mineJ); their = JSON.parse(theirsJ); } catch (e) { return null; }
+if (!base || !mine || !their || [base, mine, their].some((r) => r.kind !== 'cln' || !r.bl || !Array.isArray(r.hist))) return null;
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b); const ticks = (b) => ((b || {}).st || []).reduce((n, y) => n + ((y || {}).n || 0), 0);
+const join = (t, m) => {
+const ts = t.st || []; const ms = m.st || [];
+if (t.na || m.na || (ts.length && ms.length && ['dis', 'dlot'].some((k) => (t[k] || '') !== (m[k] || ''))) || (t.chk && m.chk && !same(t.chk, m.chk)) || ts.some((y, i) => y.end && ms[i] && ms[i].end && (y.end !== ms[i].end || y.by !== ms[i].by))) return null;
+const st = (ts.length > ms.length ? ts : ms).map((z, i) => { const a = ts[i]; const b = ms[i]; return a && b ? { n: Math.max(a.n, b.n), start: a.start, end: a.end || b.end, by: a.end ? a.by : b.by } : (a || b); });
+return Object.assign({}, m, t, { st }, t.chk || m.chk ? { chk: t.chk || m.chk } : {});
+};
+// my new lines of the history that the saved version does not have yet
+const have = {}; their.hist.slice(base.hist.length).forEach((h) => { const j = JSON.stringify(h); have[j] = (have[j] || 0) + 1; });
+let add = mine.hist.slice(base.hist.length).filter((h) => { const j = JSON.stringify(h); if (have[j]) { have[j] -= 1; return false; } return true; });
+const bl = Object.assign({}, their.bl); const clash = []; const R = this.lfClnRooms();
+Object.keys(mine.bl).forEach((k) => {
+const b = base.bl[k]; const m = mine.bl[k]; const t = their.bl[k]; if (same(m, b)) return;
+if (t === undefined || same(t, b)) { bl[k] = m; return; }
+const p = k.split('.'); const name = R[+p[0]].room + ', ' + R[+p[0]].blocks[+p[1]].title; const x = same(m, t) ? t : join(t, m); const of = (h) => String(h.text).indexOf(name + ': ') === 0;
+if (!x) { clash.push(name); add = add.filter((h) => !of(h)); return; }
+bl[k] = x; let extra = add.filter((h) => of(h) && String(h.text).indexOf(name + ': ticked ') === 0).length - (ticks(x) - ticks(t));
+add = add.filter((h) => { if (extra > 0 && of(h) && String(h.text).indexOf(name + ': ticked ') === 0) { extra -= 1; return false; } return true; });
+});
+const out = Object.assign({}, their, { bl });
+const all = R.every((r0, i) => r0.blocks.every((b0, j) => ['Checked', 'Not applicable'].indexOf(this.lfBlkState(out, i, j)) >= 0));
+if (their.status === 'In progress' && all) { out.status = 'Completed'; if (!add.some((h) => / Record completed\.$/.test(h.text))) add.push({ when: this.alStamp(), who: this.uaCur().name, text: 'All blocks are done and checked. Record completed.' }); }
+else add = add.map((h) => (/ Record completed\.$/.test(h.text) ? Object.assign({}, h, { text: h.text.replace(/ Record completed\.$/, '') }) : h));
+out.hist = their.hist.concat(add); return { j: JSON.stringify(out), clash };
+}
 rsApply(list, opts) {
+const mixed = this.rsMixed = {}; let clash = [];
 const o = opts || {}; const keys = {};
 const plan = this.rsPlan(this.stSnap()); const dirty = {};
 if (o.force !== 'all') Object.keys(plan.docs).forEach((id) => { const d = plan.docs[id]; if (this.rsSent[id] !== d.j && (this.rsSent[id] !== undefined || d.t === 'R')) dirty[id] = d; });
-list.forEach((d) => { if (!d || !d.id) return; if (d.gone) delete this.rsDocs[d.id]; else this.rsDocs[d.id] = d; if (d.k) keys[d.k] = 1; if (!d.gone && !dirty[d.id]) this.rsSent[d.id] = d.del ? undefined : d.j; if (o.force && dirty[d.id]) { delete dirty[d.id]; this.rsSent[d.id] = d.del ? undefined : d.j; } });
+list.forEach((d) => { if (!d || !d.id) return; if (d.k === 'lfRecs' && d.t === 'R' && dirty[d.id] && !d.gone && !d.del && this.rsSent[d.id] !== undefined && (o.refused || []).indexOf(d.id) < 0) { const x = this.rsMix(this.rsSent[d.id], dirty[d.id].j, d.j); if (x) { mixed[d.id] = 1; clash = clash.concat(x.clash); this.rsDocs[d.id] = d; this.rsSent[d.id] = d.j; keys[d.k] = 1; if (x.j === d.j) delete dirty[d.id]; else { dirty[d.id] = Object.assign({}, dirty[d.id], { j: x.j }); if (this.rsBusy) this.rsAgain = true; else this.rsDirty(); } return; } } if (d.gone) delete this.rsDocs[d.id]; else this.rsDocs[d.id] = d; if (d.k) keys[d.k] = 1; if (!d.gone && !dirty[d.id]) this.rsSent[d.id] = d.del ? undefined : d.j; if (o.force && dirty[d.id]) { delete dirty[d.id]; this.rsSent[d.id] = d.del ? undefined : d.j; } });
 const patch = {}; let audit = null;
 Object.keys(keys).forEach((k) => {
 const r = this.rsRead(k); if (!r.ok) return; let v = r.v;
@@ -1636,6 +1665,7 @@ if (k === '_audit') audit = v; else patch[k] = v;
 if (audit) this.auditLive = audit;
 if (Object.keys(patch).length) { try { this.stMerge(patch); } catch (e) { } this.stOrig(patch); }
 else if (audit) this.stOrig({ stTick: (this.state.stTick || 0) + 1 });
+if (clash.length) this.rsTell('Someone else recorded the same step at the same moment: ' + clash.join('; ') + '. Their entry is kept. Look at it, and repeat yours if it is still needed.');
 return Object.keys(patch).length + (audit ? 1 : 0);
 }
 async rsStart() {
@@ -1676,7 +1706,7 @@ out.sort((a, b) => (a.t === 'O' ? 1 : 0) - (b.t === 'O' ? 1 : 0));
 if (out.length) {
 const res = await this.rsB.put(out, by);
 (res.docs || []).forEach((d) => { this.rsDocs[d.id] = d; this.rsSent[d.id] = d.del ? undefined : d.j; wrote++; });
-if (res.conflicts && res.conflicts.length) { this.rsApply(res.conflicts, { force: true }); (res.refused || []).forEach((x) => { if (x.id.indexOf('L~') === 0 && plan.docs[x.id]) this.rsSent[x.id] = plan.docs[x.id].j; }); if (res.refused && res.refused.length) this.rsTell('Not saved: ' + res.refused[0].reason + (res.refused.length > 1 ? ' (' + res.refused.length + ' records)' : '') + ' The saved version is shown.'); else this.stStatus('Saved, except ' + res.conflicts.length + ' record' + (res.conflicts.length === 1 ? '' : 's') + ' changed by someone else at the same moment. Their version is shown; repeat your change if it is still needed.', false); }
+if (res.conflicts && res.conflicts.length) { this.rsApply(res.conflicts, { force: true, refused: (res.refused || []).map((x) => x.id) }); res.conflicts = res.conflicts.filter((d) => !this.rsMixed[d.id]); (res.refused || []).forEach((x) => { if (x.id.indexOf('L~') === 0 && plan.docs[x.id]) this.rsSent[x.id] = plan.docs[x.id].j; }); if (res.refused && res.refused.length) this.rsTell('Not saved: ' + res.refused[0].reason + (res.refused.length > 1 ? ' (' + res.refused.length + ' records)' : '') + ' The saved version is shown.'); else if (res.conflicts.length) this.stStatus('Saved, except ' + res.conflicts.length + ' record' + (res.conflicts.length === 1 ? '' : 's') + ' changed by someone else at the same moment. Their version is shown; repeat your change if it is still needed.', false); }
 else if (wrote) this.stStatus('Saved to ' + ({ hosted: 'the shared storage', local: "this computer's database", api: 'the eQMS server' }[this.rsModeNow]) + ' at ' + this.stClock() + ' (' + wrote + ' row' + (wrote === 1 ? '' : 's') + ').', true);
 }
 } catch (e) {
@@ -1777,7 +1807,7 @@ call,
 session: async (login, password) => call('POST', '/session', { login, password }),
 start: async (onChange) => {
 const j = await call('GET', '/docs?since=0'); seq = j.seq || 0;
-const poll = async () => { try { const k = await call('GET', '/docs?since=' + Math.max(0, seq - 100)); seq = Math.max(seq, k.seq || 0); const ch = (k.docs || []).filter((d) => (this.rsDocs[d.id] || {}).v !== d.v); if (ch.length) onChange(ch); } catch (e) { if (e.code === 401) { this.stStatus('Your session on the eQMS server has ended. Sign out and sign in again.', false); return; } } timer = setTimeout(poll, 4000); };
+const poll = async () => { try { const k = await call('GET', '/docs?since=' + Math.max(0, seq - 100)); seq = Math.max(seq, k.seq || 0); const ch = (k.docs || []).filter((d) => !((this.rsDocs[d.id] || {}).v >= d.v)); if (ch.length) onChange(ch); } catch (e) { if (e.code === 401) { this.stStatus('Your session on the eQMS server has ended. Sign out and sign in again.', false); return; } } timer = setTimeout(poll, 4000); };
 timer = setTimeout(poll, 4000); this.rsStop = () => clearTimeout(timer);
 return j.docs || [];
 },
