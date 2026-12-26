@@ -1733,6 +1733,7 @@ rsMixRest(list, dirty, refused) {
     // my counters that passed this number
     const own1 = this.rsNumOf = this.rsNumOf || {}; const past = (v, b0, at) => { if (typeof v === 'number') { if (v > n0 && !(b0 > n0)) { counted = true; (own1[k] = own1[k] || {})[at.join('.')] = at; } } else Object.keys(v).forEach((x) => past(v[x], (b0 || {})[x], at.concat(x))); };
     counters.forEach((c) => past(JSON.parse(mine[c]), JSON.parse(sent[c] || '0'), [c]));
+    if (own1[k] || /^(supMat|supVen)$/.test(k)) counted = true; // these records are numbered by a counter, also when the counter was saved before
     if (!w || id !== 'R~' + k + '~' + this.rsEnc(r.id) || (!counted && !/-\d{2,4}-\d{3,}$/.test(r.id)) || k === 'bpLots') { lost[id] = 1; return; }
     const pre = 'R~' + k + '~'; let n = n0; const used = (x) => this.rsDocs[pre + this.rsEnc(x)] || got[pre + this.rsEnc(x)] || mine[pre + this.rsEnc(x)]; let to; do { n += 1; to = w[1] + String(n).padStart(w[2].length, '0'); } while (used(to));
     // only in what I added: the saved parts can name the other person's record
