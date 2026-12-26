@@ -2,6 +2,8 @@ AddType "text/markdown; charset=utf-8" .md
 
 <IfModule mod_rewrite.c>
 RewriteEngine On
+# The single-file copies of the app keep records only in the visitor's browser. Their addresses open the real sign-in page.
+RewriteRule ^eQMS(\ \(1\))?\.html$ / [NC,R=302,L,QSD]
 # Agents that ask for Markdown get the Markdown homepage.
 RewriteCond %{HTTP_ACCEPT} text/markdown [NC]
 RewriteRule ^(index\.html)?$ index.md [L]
