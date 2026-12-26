@@ -36,6 +36,31 @@ PATCHES = [
     # The first password is generated on the server, so the published one must not be shown as valid.
     ('lgShowEx: !!s.auth === false && (fx || first)',
      'lgShowEx: !!s.auth === false && (fx || first) && !window.EQMS_API'),
+    # Passwords are checked on the server, and the browser has no hashes to compare with. The app needs the answer at once,
+    # so the request is synchronous. No answer counts as not correct.
+    ('uaPwOk(name, pw) { ',
+     'rsTell(msg) { this.stStatus(msg, false); let d = document.getElementById(\'rs-tell\'); if (!d) { d = document.createElement(\'div\'); d.id = \'rs-tell\'; d.setAttribute(\'role\', \'alert\'); '
+     'd.style.cssText = \'position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:200;display:flex;gap:16px;align-items:center;max-width:min(640px,calc(100vw - 32px));box-sizing:border-box;padding:14px 18px;border:1px solid #7A3A06;border-radius:10px;background:#FBEBD3;color:#7A3A06;font:14px/1.4 Inter,sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.2)\'; '
+     'const t = document.createElement(\'span\'); const b = document.createElement(\'button\'); b.type = \'button\'; b.className = \'btn\'; b.textContent = \'Close\'; b.onclick = () => d.remove(); d.append(t, b); document.body.append(d); } d.firstChild.textContent = msg; }\n'
+     'rsAsk(path, body) { try { const x = new XMLHttpRequest(); x.open(\'POST\', window.EQMS_API + path, false); '
+     'x.setRequestHeader(\'Content-Type\', \'application/json\'); x.setRequestHeader(\'Authorization\', \'Bearer \' + this.rsTok); '
+     'x.send(JSON.stringify(body)); return x.status === 200 ? JSON.parse(x.responseText) : {}; } catch (e) { return {}; } }\n'
+     'uaPwOk(name, pw) { if (window.EQMS_API) return !!this.rsAsk(\'/sign\', { name, password: String(pw || \'\') }).ok; '),
+    ('if (cu.pwH !== this.uaHash(cu.login, op)) {', 'if (!this.uaPwOk(cu.name, op)) {'),
+    ('if (u && (u.pwH === this.uaHash(u.login, p) ||',
+     'if (u && (u.pwH === this.uaHash(u.login, p) || (window.EQMS_API && u.login === this.rsWho && this.rsAsk(\'/password-used\', { login: u.login, password: p }).used) ||'),
+    # Signing in: the server has just checked this password.
+    ('this.rsWho = j.login;', 'this.rsWho = j.login; this.rsLgH = this.uaHash(j.login, pw);'),
+    ('if (u.pwH !== this.uaHash(u.login, pw)) {', 'if ((window.EQMS_API ? this.rsLgH : u.pwH) !== this.uaHash(u.login, pw)) {'),
+    # Say why the server refused a change, and do not send a refused log entry again and again.
+    ('put: async (docs) => { const groups = [];', 'put: async (docs) => { docs = docs.slice().sort((a, b) => (b.k === \'alSigLog\' ? 1 : 0) - (a.k === \'alSigLog\' ? 1 : 0)); const groups = [];'),
+    ('const out = { docs: [], conflicts: [] }; for', 'const out = { docs: [], conflicts: [], refused: [] }; for'),
+    ('out.conflicts = out.conflicts.concat(j.conflicts || []); }', 'out.conflicts = out.conflicts.concat(j.conflicts || []); out.refused = out.refused.concat(j.refused || []); }'),
+    ('if (res.conflicts && res.conflicts.length) { this.rsApply(res.conflicts, { force: true });',
+     'if (res.conflicts && res.conflicts.length) { this.rsApply(res.conflicts, { force: true }); (res.refused || []).forEach((x) => { if (x.id.indexOf(\'L~\') === 0 && plan.docs[x.id]) this.rsSent[x.id] = plan.docs[x.id].j; });'),
+    ("this.stStatus('Saved, except ' + res.conflicts.length",
+     "if (res.refused && res.refused.length) this.rsTell('Not saved: ' + res.refused[0].reason + (res.refused.length > 1 ? ' (' + res.refused.length + ' records)' : '') + ' The saved version is shown.'); "
+     "else this.stStatus('Saved, except ' + res.conflicts.length"),
 ]
 
 

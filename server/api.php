@@ -3,17 +3,22 @@
 // Same requests and answers as the Node.js server in eqms-server.zip: one row per record, a version check on every
 // write, every earlier version kept, and append-only logs.
 //   POST   /api/session        sign in           DELETE /api/session   sign out
+//   POST   /api/sign          check a password for an electronic signature
+//   POST   /api/password-used is this one of the person's last passwords?
 //   GET    /api/docs?since=N   rows changed      PUT    /api/docs      save rows
 //   POST   /api/reset-request  forgotten password, no session needed
 //   GET    /api/health
 declare(strict_types=1);
+
+require __DIR__ . '/rules.php';
 
 const SESSION_HOURS = 8;
 const MAX_FAILS = 5;          // per login ID, then locked for LOCK_MINUTES
 const MAX_FAILS_IP = 30;      // per address in the same time
 const LOCK_MINUTES = 15;
 const MAX_BODY = 26214400;
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
+const PASSWORD_KEPT = 'server'; // stands for the password hash in every answer, and in a save that does not change it
 
 final class ApiError extends Exception
 {
@@ -103,13 +108,33 @@ function install(PDO $db): void
         KEY ix_login (user_login, at), KEY ix_ip (client_ip, at)) $opts");
     $db->exec("CREATE TABLE IF NOT EXISTS api_session (token_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
         user_login VARCHAR(100) NOT NULL, password_hash CHAR(64) NOT NULL, expires_at DATETIME(3) NOT NULL) $opts");
+    $db->exec("CREATE TABLE IF NOT EXISTS api_signature (signature_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, at DATETIME(3) NOT NULL,
+        signer_login VARCHAR(100) NOT NULL, signer_name VARCHAR(200) NOT NULL, session_login VARCHAR(100) NOT NULL, client_ip VARCHAR(64) NULL,
+        token_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, used_at DATETIME(3) NULL,
+        doc_id VARCHAR(450) CHARACTER SET ascii COLLATE ascii_bin NULL, KEY ix_token (token_hash, signer_name, used_at)) $opts");
     $db->exec("INSERT IGNORE INTO store_meta (name, value) VALUES ('seq', 0)");
+    strengthenPasswords($db);
 
     if (!hasUsers($db)) {
         createSuperadmin($db);
     }
     $db->exec("REPLACE INTO store_meta (name, value) VALUES ('schema', " . SCHEMA_VERSION . ')');
     $db->query("SELECT RELEASE_LOCK('eqms_install')")->fetchColumn();
+}
+
+/** Version 1 kept the app's fast SHA-256 hashes. Wrap them in a slow hash, in the current rows and in the history. */
+function strengthenPasswords(PDO $db): void
+{
+    $db->exec('ALTER TABLE api_session MODIFY password_hash VARCHAR(255) NOT NULL');
+    foreach (['record_store' => 'doc_id', 'record_store_history' => 'hist_id'] as $table => $key) {
+        foreach ($db->query("SELECT $key AS id, body FROM $table WHERE coll = 'rmUsers' AND kind = 'R'")->fetchAll() as $r) {
+            $body = preg_replace_callback('/"[0-9a-f]{64}"/', fn($m) => encode(password_hash(trim($m[0], '"'), PASSWORD_BCRYPT)), $r['body'], -1, $n);
+            if ($n) {
+                run($db, "UPDATE $table SET body = ? WHERE $key = ?", [$body, $r['id']]);
+                $db->exec('DELETE FROM api_session'); // sessions are tied to the hash
+            }
+        }
+    }
 }
 
 // The app's own starting password is published in its JavaScript, so the first account gets a random one instead.
@@ -127,7 +152,7 @@ function createSuperadmin(PDO $db): void
     $day = date('d M Y');
     $user = [
         'name' => 'Super administrator', 'dept' => 'IT', 'roles' => ['superadmin'], 'active' => true, 'login' => 'superadmin',
-        'pwH' => passwordHash('superadmin', $password), 'pwHist' => [], 'pwSet' => $day, 'mustChange' => true, 'lastLogin' => '',
+        'pwH' => password_hash(passwordHash('superadmin', $password), PASSWORD_BCRYPT), 'pwHist' => [], 'pwSet' => $day, 'mustChange' => true, 'lastLogin' => '',
         'created' => $day, 'createdBy' => 'System installation', 'kind' => 'System account',
         'hist' => [['when' => $day, 'who' => 'System', 'text' => 'Installed. The only account. The temporary password must be changed at the first sign-in.']],
     ];
@@ -153,10 +178,71 @@ function doc(string $kind, string $coll, ?string $record, string $json, int $bas
 
 function rowToDoc(array $r): array
 {
-    return ['id' => $r['doc_id'], 'k' => $r['coll'], 't' => $r['kind'], 'r' => $r['record_id'], 'j' => $r['body'],
+    return ['id' => $r['doc_id'], 'k' => $r['coll'], 't' => $r['kind'], 'r' => $r['record_id'],
+        'j' => $r['coll'] === 'rmUsers' ? hidePasswords($r['body']) : $r['body'],
         'n' => (float) $r['sort_key'], 'del' => (bool) $r['deleted'], 'v' => (int) $r['version'],
         'at' => (int) round((float) (new DateTimeImmutable($r['changed_at'], new DateTimeZone('UTC')))->format('U.u') * 1000),
         'by' => $r['changed_by'], 'seq' => (int) $r['seq']];
+}
+
+/** Hashes never leave the server. Works on the text, because the app compares records as text. */
+function hidePasswords(string $json): string
+{
+    return preg_replace(['/"pwH":"[^"]*"/', '/"pwHist":\[[^\]]*\]/'], ['"pwH":"' . PASSWORD_KEPT . '"', '"pwHist":[]'], $json);
+}
+
+/** Whether a save leaves the password as it is. The tab that set a password goes on sending its hash until it is reloaded. */
+function keepsPassword(array $old, array $new): bool
+{
+    $hash = $new['pwH'] ?? '';
+    return !is_string($hash) || !preg_match('/^[0-9a-f]{64}$/D', $hash) || (!empty($old['pwH']) && password_verify($hash, $old['pwH']));
+}
+
+/** The account as it is stored: with the password it had, or a new one after checking it. */
+function storePassword(PDO $db, array $user, string $json, ?array $cur): string
+{
+    $account = json_decode($json); // as an object, so {} and [] stay what they are
+    $old = $cur ? json_decode($cur['body'], true) : [];
+    $past = $old['pwHist'] ?? [];
+    if (keepsPassword($old, (array) $account)) {
+        $stored = $old['pwH'] ?? ''; // an account without a password cannot sign in until it is reset
+    } else {
+        foreach (['Super@2026', 'Sign@2026'] as $published) {
+            if ($account->pwH === passwordHash((string) $account->login, $published)) {
+                throw new Refused('This password is published with the app. Choose another one.');
+            }
+        }
+        if (wasUsed($old, $account->pwH)) {
+            throw new Refused('The password cannot be the current password or one of the last three.');
+        }
+        if (strtolower((string) $account->login) === $user['login'] && !confirmed($db, $user)) {
+            throw new Refused('Enter the current password to change it.');
+        }
+        $stored = password_hash($account->pwH, PASSWORD_BCRYPT);
+        $past = array_slice(array_merge(array_filter([$old['pwH'] ?? '']), $past), 0, 3);
+    }
+    $account->pwH = $stored;
+    $account->pwHist = $past;
+    return encode($account);
+}
+
+function wasUsed(array $account, string $hash): bool
+{
+    foreach (array_merge([$account['pwH'] ?? ''], $account['pwHist'] ?? []) as $h) {
+        if ($h !== '' && password_verify($hash, $h)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** The person entered their password in this session a moment ago: by signing in, or by a check that no signature used. */
+function confirmed(PDO $db, array $user): bool
+{
+    return run($db, 'UPDATE api_signature SET used_at = UTC_TIMESTAMP(3) WHERE token_hash = ? AND signer_login = ? AND used_at IS NULL AND at > UTC_TIMESTAMP(3) - INTERVAL 5 MINUTE ORDER BY signature_id DESC LIMIT 1',
+        [$user['token'], $user['login']])->rowCount() === 1
+        || (bool) run($db, 'SELECT EXISTS (SELECT 1 FROM api_session WHERE token_hash = ? AND expires_at > UTC_TIMESTAMP(3) + INTERVAL ? MINUTE)',
+            [$user['token'], SESSION_HOURS * 60 - 15])->fetchColumn();
 }
 
 function findRow(PDO $db, string $id): ?array
@@ -175,11 +261,15 @@ function save(PDO $db, array $docs, array $user, ?string $ip): array
 {
     $saved = [];
     $conflicts = [];
+    $refused = [];
+    // Signatures first: the records saved with them depend on them.
+    usort($docs, fn($a, $b) => ($b['k'] === 'alSigLog') <=> ($a['k'] === 'alSigLog'));
     $db->beginTransaction();
     try {
         // Locking the counter makes writers take turns, so sequence numbers become visible in order.
         $seq = (int) $db->query("SELECT value FROM store_meta WHERE name = 'seq' FOR UPDATE")->fetchColumn();
         $at = gmdate('Y-m-d H:i:s.') . sprintf('%03d', (int) (microtime(true) * 1000) % 1000);
+        $rules = $user['login'][0] === '(' ? null : new Rules($db, $user); // '(' is this server itself
         foreach ($docs as $d) {
             $cur = findRow($db, $d['id']);
             $stale = $cur && ((int) $cur['version'] !== (int) $d['base'] || ($cur['kind'] === 'L' && ($cur['body'] !== $d['j'] || $d['del'])));
@@ -187,7 +277,16 @@ function save(PDO $db, array $docs, array $user, ?string $ip): array
                 $conflicts[] = rowToDoc($cur);
                 continue;
             }
-            if (!mayWrite($db, $user, $d, $cur)) {
+            $json = $d['j'];
+            try {
+                $rules?->check($d, $cur);
+                if ($rules && $d['k'] === 'rmUsers' && $d['t'] === 'R') {
+                    $json = storePassword($db, $user, $json, $cur);
+                }
+            } catch (Refused $e) {
+                $refused[] = ['id' => $d['id'], 'reason' => $e->getMessage()];
+                run($db, 'INSERT INTO api_write_log (at, user_login, user_name, doc_id, version, action, client_ip) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                    [$at, $user['login'], $user['name'], $d['id'], $cur ? (int) $cur['version'] : 0, 'refused', $ip]);
                 $conflicts[] = $cur ? rowToDoc($cur) : ['id' => $d['id'], 'k' => $d['k'], 't' => $d['t'], 'r' => $d['r'], 'j' => $d['j'],
                     'n' => 0, 'del' => true, 'v' => 0, 'at' => 0, 'by' => '', 'seq' => 0];
                 continue;
@@ -198,14 +297,15 @@ function save(PDO $db, array $docs, array $user, ?string $ip): array
                 run($db, 'INSERT INTO record_store_history (doc_id, coll, kind, record_id, version, deleted, body, sort_key, changed_at, changed_by, valid_to)
                     SELECT doc_id, coll, kind, record_id, version, deleted, body, sort_key, changed_at, changed_by, ? FROM record_store WHERE doc_id = ?', [$at, $d['id']]);
                 run($db, 'UPDATE record_store SET record_id = ?, version = ?, deleted = ?, body = ?, sort_key = ?, changed_at = ?, changed_by = ?, seq = ? WHERE doc_id = ?',
-                    [$d['r'], $version, (int) $d['del'], $d['j'], $d['n'], $at, $user['name'], $seq, $d['id']]);
+                    [$d['r'], $version, (int) $d['del'], $json, $d['n'], $at, $user['name'], $seq, $d['id']]);
             } else {
                 run($db, 'INSERT INTO record_store (doc_id, coll, kind, record_id, version, deleted, body, sort_key, changed_at, changed_by, seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                    [$d['id'], $d['k'], $d['t'], $d['r'], $version, (int) $d['del'], $d['j'], $d['n'], $at, $user['name'], $seq]);
+                    [$d['id'], $d['k'], $d['t'], $d['r'], $version, (int) $d['del'], $json, $d['n'], $at, $user['name'], $seq]);
             }
             run($db, 'INSERT INTO api_write_log (at, user_login, user_name, doc_id, version, action, client_ip) VALUES (?, ?, ?, ?, ?, ?, ?)',
-                [$at, $user['login'], $user['name'], $d['id'], $version, $d['del'] ? 'mark deleted' : ($cur ? 'update' : 'insert'), $ip]);
-            $saved[] = rowToDoc(['doc_id' => $d['id'], 'coll' => $d['k'], 'kind' => $d['t'], 'record_id' => $d['r'], 'body' => $d['j'], 'sort_key' => $d['n'],
+                [$at, $user['login'], $user['name'], $d['id'], $version, $d['del'] ? 'mark deleted' : ($rules?->restored ? 'restore' : ($cur ? 'update' : 'insert')), $ip]);
+            // The text comes back as it was sent, which is how the app knows that it was saved.
+            $saved[] = ['j' => $d['j']] + rowToDoc(['doc_id' => $d['id'], 'coll' => $d['k'], 'kind' => $d['t'], 'record_id' => $d['r'], 'body' => $d['j'], 'sort_key' => $d['n'],
                 'deleted' => $d['del'], 'version' => $version, 'changed_at' => $at, 'changed_by' => $user['name'], 'seq' => $seq]);
         }
         run($db, "UPDATE store_meta SET value = ? WHERE name = 'seq'", [$seq]);
@@ -214,77 +314,7 @@ function save(PDO $db, array $docs, array $user, ?string $ip): array
         $db->rollBack();
         throw $e;
     }
-    return ['seq' => $seq, 'docs' => $saved, 'conflicts' => $conflicts];
-}
-
-/** The app checks permissions in the browser. The server repeats the checks that decide who can sign in, and as what. */
-function mayWrite(PDO $db, array $user, array $d, ?array $cur): bool
-{
-    if ($user['login'][0] === '(') { // this server itself
-        return true;
-    }
-    if (!in_array($d['k'], ['rmRoles', 'rmUsers', 'uaRetired', 'uaLock', 'alLock'], true)) {
-        return true;
-    }
-    $isSuper = hasPermission($db, $user['roles'], 'superadmin');
-    $isAdmin = $isSuper || hasPermission($db, $user['roles'], 'admin');
-    if ($d['k'] === 'uaRetired') {
-        return $isSuper;
-    }
-    if ($d['k'] === 'rmRoles') {
-        // An administrator edits roles, but not the super administrator's, and cannot give its permission away.
-        return $isSuper || ($isAdmin && $d['r'] !== 'superadmin' && empty((json_decode($d['j'], true) ?: [])['perms']['superadmin'])
-            && !($d['t'] === 'R' && in_array($d['r'], $user['roles'], true)));
-    }
-    if (in_array($d['k'], ['uaLock', 'alLock'], true) && !$isSuper) {
-        // Anyone's failed signature can lock an account; only the super administrator unlocks one.
-        $before = $cur && !$cur['deleted'] ? (json_decode($cur['body'], true) ?: []) : [];
-        return !$d['del'] && !array_diff_key($before, json_decode($d['j'], true) ?: []);
-    }
-    if ($d['k'] !== 'rmUsers') {
-        return true;
-    }
-    if ($d['t'] !== 'R') {
-        return $isAdmin && $d['t'] === 'O';
-    }
-    $new = json_decode($d['j'], true);
-    if (!is_array($new) || strtolower((string) ($new['login'] ?? '')) !== $d['r'] || $d['id'] !== 'R~rmUsers~' . encodeId((string) $d['r'])) {
-        return false;
-    }
-    foreach (['Super@2026', 'Sign@2026'] as $published) {
-        if (($new['pwH'] ?? '') === passwordHash($new['login'], $published)) {
-            return false;
-        }
-    }
-    if ($isSuper) {
-        return true;
-    }
-    $old = $cur ? json_decode($cur['body'], true) : [];
-    if ($d['r'] !== $user['login']) {
-        // An administrator creates accounts and changes their roles, but does not touch a super administrator or anyone's password.
-        return $isAdmin && !$d['del']
-            && !hasPermission($db, array_merge($old['roles'] ?? [], $new['roles'] ?? []), 'superadmin')
-            && (!$cur || ($old['pwH'] ?? '') === ($new['pwH'] ?? ''));
-    }
-    if (!$cur || $d['del']) {
-        return false;
-    }
-    foreach (['name', 'login', 'roles', 'active', 'dept', 'emp', 'join', 'kind'] as $field) {
-        if (($new[$field] ?? null) !== ($old[$field] ?? null)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-function hasPermission(PDO $db, array $roles, string $permission): bool
-{
-    foreach ($roles as $id) {
-        if ($id === 'superadmin' || (is_string($id) && !empty((readJson($db, 'R~rmRoles~' . encodeId($id)) ?: [])['perms'][$permission]))) {
-            return true;
-        }
-    }
-    return false;
+    return ['seq' => $seq, 'docs' => $saved, 'conflicts' => $conflicts, 'refused' => $refused];
 }
 
 function checkDoc(mixed $d): array
@@ -334,35 +364,34 @@ function countEvents(PDO $db, string $column, string $value, string $event, int 
     return (int) run($db, "SELECT COUNT(*) FROM api_session_log WHERE $column = ? AND event = ? AND at > UTC_TIMESTAMP(3) - INTERVAL $minutes MINUTE", [$value, $event])->fetchColumn();
 }
 
-function signIn(PDO $db, array $body, string $ip): never
+/** Checks a password for signing in or for a signature, counts failures, and returns the account. */
+function checkPassword(PDO $db, string $login, string $password, string $ip, bool $signing): array
 {
-    $login = strtolower(trim(is_string($body['login'] ?? null) ? $body['login'] : ''));
-    $password = is_string($body['password'] ?? null) ? $body['password'] : '';
-    if ($login === '' || $password === '' || strlen($login) > 100) {
-        throw new ApiError(400, 'Enter the login ID and password.');
-    }
     // One attempt at a time per address, so parallel guesses cannot slip past the count.
-    $lock = 'eqms_login_' . substr(hash('sha256', $ip), 0, 32);
-    run($db, 'SELECT GET_LOCK(?, 10)', [$lock])->fetchColumn();
+    run($db, 'SELECT GET_LOCK(?, 10)', ['eqms_login_' . substr(hash('sha256', $ip), 0, 32)])->fetchColumn();
     // A correct password starts the count again.
     $fails = (int) run($db, "SELECT COUNT(*) FROM api_session_log WHERE user_login = ? AND event = 'failed' AND at > UTC_TIMESTAMP(3) - INTERVAL " . LOCK_MINUTES . " MINUTE
-        AND log_id > COALESCE((SELECT MAX(log_id) FROM api_session_log WHERE user_login = ? AND event = 'in'), 0)", [$login, $login])->fetchColumn();
+        AND log_id > COALESCE((SELECT MAX(log_id) FROM api_session_log WHERE user_login = ? AND event IN ('in', 'signed')), 0)", [$login, $login])->fetchColumn();
     if ($fails >= MAX_FAILS || countEvents($db, 'client_ip', $ip, 'failed', LOCK_MINUTES) >= MAX_FAILS_IP) {
         logSession($db, $login, 'refused', $ip, 'Locked after repeated failures');
         throw new ApiError(423, 'Locked');
     }
     $u = readJson($db, 'R~rmUsers~' . encodeId($login));
-    if (!is_array($u) || !hash_equals((string) ($u['pwH'] ?? ''), passwordHash($login, $password))) {
-        logSession($db, $login, 'failed', $ip, is_array($u) ? 'Wrong password' : 'Unknown login ID');
+    // An unknown login ID takes as long as a wrong password.
+    $stored = (string) ($u['pwH'] ?? '') ?: '$2y$10$usesomesillystringfore7hnbRJHxXVLeakoG8K30oukPsA.ztMG';
+    if (!password_verify(passwordHash($login, $password), $stored) || !is_array($u)) {
+        logSession($db, $login, 'failed', $ip, ($signing ? 'Signature: ' : '') . (is_array($u) ? 'Wrong password' : 'Unknown login ID'));
         throw new ApiError(401, 'Not correct');
     }
     if (empty($u['active'])) {
         logSession($db, $login, 'refused', $ip, 'Account deactivated');
         throw new ApiError(401, 'Not correct');
     }
-    if (!empty((readJson($db, 'V~uaLock') ?: [])[$u['name']])) {
-        logSession($db, $login, 'refused', $ip, 'Account locked in eQMS');
-        throw new ApiError(423, 'Locked');
+    foreach ($signing ? ['V~uaLock', 'V~alLock'] : ['V~uaLock'] as $locks) {
+        if (!empty((readJson($db, $locks) ?: [])[$u['name']])) {
+            logSession($db, $login, 'refused', $ip, 'Account locked in eQMS');
+            throw new ApiError(423, 'Locked');
+        }
     }
     $today = new DateTimeImmutable('today');
     $join = parseDay($u['join'] ?? null);
@@ -375,6 +404,52 @@ function signIn(PDO $db, array $body, string $ip): never
         logSession($db, $login, 'refused', $ip, 'Temporary password expired');
         throw new ApiError(403, "The temporary password of $login expired on {$u['tmpUntil']}. Select Forgot your password, or ask the super administrator for a new one.");
     }
+    return $u;
+}
+
+/** An electronic signature by the signed-in user, or by a second person at the same screen. Saving the log entry uses it up. */
+function sign(PDO $db, array $user, array $body, string $ip): never
+{
+    $name = is_string($body['name'] ?? null) ? $body['name'] : '';
+    $login = $name === $user['name'] ? $user['login'] : '';
+    if ($login === '') {
+        foreach ($db->query("SELECT record_id, body FROM record_store WHERE coll = 'rmUsers' AND kind = 'R' AND deleted = 0") as $r) {
+            $login = (json_decode($r['body'], true)['name'] ?? null) === $name ? $r['record_id'] : $login;
+        }
+    }
+    $u = checkPassword($db, $login, is_string($body['password'] ?? null) ? $body['password'] : '', $ip, true);
+    $set = parseDay($u['pwSet'] ?? null);
+    // Whoever set a temporary password knows it too.
+    if (!empty($u['mustChange']) || ($set && $set->modify('+90 days') < new DateTimeImmutable('today'))) {
+        throw new ApiError(403, 'The password must be changed at the sign-in page first.');
+    }
+    run($db, 'INSERT INTO api_signature (at, signer_login, signer_name, session_login, client_ip, token_hash) VALUES (UTC_TIMESTAMP(3), ?, ?, ?, ?, ?)',
+        [$login, $u['name'], $user['login'], $ip, $user['token']]);
+    logSession($db, $login, 'signed', $ip, $login === $user['login'] ? 'Password entered to sign' : 'Password entered to sign, in the session of ' . $user['login']);
+    reply(200, ['ok' => true]);
+}
+
+function passwordUsed(PDO $db, array $user, array $body, string $ip): never
+{
+    $login = strtolower(is_string($body['login'] ?? null) ? $body['login'] : '');
+    if ($login !== $user['login']) {
+        throw new ApiError(403, 'Only for your own password.');
+    }
+    if (countEvents($db, 'user_login', $login, 'compared', LOCK_MINUTES) >= 20) { // not a way to guess the password
+        throw new ApiError(429, 'Too many attempts. Try again later.');
+    }
+    logSession($db, $login, 'compared', $ip, 'New password compared with the earlier ones');
+    reply(200, ['used' => wasUsed(readJson($db, 'R~rmUsers~' . encodeId($login)) ?: [], passwordHash($login, is_string($body['password'] ?? null) ? $body['password'] : ''))]);
+}
+
+function signIn(PDO $db, array $body, string $ip): never
+{
+    $login = strtolower(trim(is_string($body['login'] ?? null) ? $body['login'] : ''));
+    $password = is_string($body['password'] ?? null) ? $body['password'] : '';
+    if ($login === '' || $password === '' || strlen($login) > 100) {
+        throw new ApiError(400, 'Enter the login ID and password.');
+    }
+    $u = checkPassword($db, $login, $password, $ip, false);
     $token = bin2hex(random_bytes(32));
     $db->exec('DELETE FROM api_session WHERE expires_at < UTC_TIMESTAMP(3)');
     run($db, 'INSERT INTO api_session (token_hash, user_login, password_hash, expires_at) VALUES (?, ?, ?, UTC_TIMESTAMP(3) + INTERVAL ' . SESSION_HOURS . ' HOUR)',
@@ -399,7 +474,7 @@ function currentUser(PDO $db): array
     if (!$known || empty($u['active']) || $reset || !in_array($s['password_hash'], $known, true)) {
         throw new ApiError(401, bearer() === '' ? 'Sign in first' : 'Your session has ended. Sign in again.');
     }
-    return ['login' => $s['user_login'], 'name' => (string) $u['name'], 'roles' => $u['roles'] ?? []];
+    return ['login' => $s['user_login'], 'name' => (string) $u['name'], 'roles' => $u['roles'] ?? [], 'token' => $s['token_hash']];
 }
 
 // ---- forgotten password, from the sign-in page
@@ -498,6 +573,10 @@ function main(): never
                 reply(200, ['ok' => true]);
             case 'POST /reset-request':
                 resetRequest($db, requestBody(), $ip);
+            case 'POST /sign':
+                sign($db, currentUser($db), requestBody(), $ip);
+            case 'POST /password-used':
+                passwordUsed($db, currentUser($db), requestBody(), $ip);
             case 'GET /docs':
                 currentUser($db);
                 sendDocs($db, (int) ($_GET['since'] ?? 0));

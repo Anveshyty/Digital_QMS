@@ -79,7 +79,7 @@ def user(login, role):
     return {'name': login.title(), 'login': login, 'dept': 'QA', 'roles': [role], 'active': True, 'pwH': pw_hash(login, 'Pass#Word1'), 'pwHist': []}
 
 
-ok(saved(put(sa, doc('R', 'rmRoles', 'admin', {'id': 'admin', 'perms': {'admin': True}}), doc('R', 'rmRoles', 'initiator', {'id': 'initiator', 'perms': {'view': True}}),
+ok(saved(put(sa, doc('R', 'rmRoles', 'admin', {'id': 'admin', 'perms': {'admin': True}}), doc('R', 'rmRoles', 'initiator', {'id': 'initiator', 'perms': {'view': True, 'raise': True}}),
              *[doc('R', 'rmUsers', n, user(n, r)) for n, r in (('ann', 'initiator'), ('bob', 'initiator'), ('ida', 'admin'))])), 'roles and accounts created')
 ann, ida = sign_in('ann', 'Pass#Word1')[1]['token'], sign_in('ida', 'Pass#Word1')[1]['token']
 
@@ -108,6 +108,71 @@ ok(refused(put(ida, doc('R', 'rmRoles', 'initiator', {'id': 'initiator', 'perms'
 ok(saved(put(ann, doc('V', 'uaLock', None, {'Bob': {'when': 'now'}}))) and sign_in('bob', 'Pass#Word1')[0] == 423, 'a locked account cannot sign in')
 ok(refused(put(ann, doc('V', 'uaLock', None, {}, 1))), 'a user cannot unlock an account')
 ok(saved(put(sa, doc('V', 'uaLock', None, {}, 1))), 'the super administrator unlocks it')
+
+# ---- signatures and permissions
+def sign(token, name, password):
+    return call('POST', '/sign', {'name': name, 'password': password}, token)[0]
+
+
+def log(who, n, kind='Signed'):
+    return doc('L', 'alSigLog', f'{n}', {'when': 'now', 'who': who, 'mod': 'Test', 'kind': kind, 'text': str(n)})
+
+
+def why(answer):
+    return answer[1]['refused'][0]['reason'] if refused(answer) and answer[1].get('refused') else ''
+
+
+def session(login, password='Pass#Word1'):
+    return sign_in(login, password)[1]['token']
+
+
+ok(saved(put(sa, doc('R', 'rmRoles', 'qa', {'id': 'qa', 'perms': {'view': True, 'raise': True, 'approveQa': True}}),
+             doc('R', 'rmRoles', 'viewer', {'id': 'viewer', 'perms': {'view': True, 'export': True}}),
+             doc('R', 'rmRoles', 'dept', {'id': 'dept', 'perms': {'view': True, 'review': True, 'approveDept': True}}),
+             *[doc('R', 'rmUsers', n, user(n, r)) for n, r in (('quinn', 'qa'), ('val', 'viewer'), ('dee', 'dept'), ('ike', 'initiator'))],
+             doc('R', 'rmUsers', 'tim', {**user('tim', 'qa'), 'mustChange': True}))), 'more roles and accounts created')
+text_all = json.dumps(call('GET', '/docs?since=0', token=ann)[1])
+ok(not re.search(r'[0-9a-f]{64}|\$2y\$', text_all), 'no password hash is sent to a signed-in user')
+ok(put('', doc('R', 'dvRecs', 'Z', {}))[0] == 401 and call('POST', '/sign', {'name': 'Ann', 'password': 'Pass#Word1'})[0] == 401, 'saving and signing need a session')
+
+val, quinn, dee, ike = session('val'), session('quinn'), session('dee'), session('ike')
+ok('read records' in why(put(val, doc('R', 'dvRecs', 'V-1', {'id': 'V-1'}))), 'a viewer cannot save a record')
+ok(refused(put(val, doc('R', 'dvRecs', 'DEV-1', text, 2, **{'del': True}))), 'a viewer cannot remove a record')
+ok(saved(put(val, doc('V', 'uiPref', None, {'x': 1}))), 'a viewer keeps personal lists')
+ok(refused(put(ann, doc('V', 'nmScheme', None, {'x': 1}))), 'a user without the permission cannot change the numbering')
+ok('signature' in why(put(ike, doc('R', 'dvRecs', 'DEV-1', text, 2, **{'del': True}))), 'removing a record needs a signature')
+
+lb = {'id': 'LB-1', 'ver': '1.0', 'status': 'QA approval', 'by': 'Ann', 'qa': '', 'hist': [{'who': 'Ann', 'text': 'Drafted'}]}
+ok(saved(put(ann, doc('R', 'cbProt', 'LB-1', lb))), 'an author saves a draft')
+good = {**lb, 'status': 'Effective', 'qa': 'Quinn', 'hist': lb['hist'] + [{'who': 'Quinn', 'text': 'Approved'}]}
+ok('Quinn' in why(put(ann, doc('R', 'cbProt', 'LB-1', good, 1))), "a user cannot approve in someone else's name")
+ok('permission' in why(put(ann, doc('R', 'cbProt', 'LB-1', {**good, 'qa': 'Ann', 'hist': lb['hist']}, 1))), 'a user without the QA permission cannot give the QA approval')
+ok('signature' in why(put(ike, doc('R', 'cbProt', 'LB-1', {**lb, 'status': 'Effective'}, 1))), 'a record cannot be made effective without a signature')
+ok('signature' in why(put(quinn, doc('R', 'cbProt', 'LB-1', good, 1))), 'a QA approver must sign, too')
+ok(sign(quinn, 'Quinn', 'wrong') == 401 and refused(put(quinn, doc('R', 'cbProt', 'LB-1', good, 1))), 'a wrong password does not sign')
+ok(refused(put(quinn, log('Quinn', 1))), 'a signature cannot be written to the log without a password check')
+ok(sign(quinn, 'Quinn', 'Pass#Word1') == 200 and refused(put(ike, doc('R', 'cbProt', 'LB-1', good, 1))), "a signature does not work in someone else's session")
+ok(saved(put(quinn, doc('R', 'cbProt', 'LB-1', good, 1), log('Quinn', 2))), 'after signing, the approval and its log entry are saved')
+ok(refused(put(quinn, log('Quinn', 3))), 'one password check gives one signature')
+ok(refused(put(quinn, doc('L', 'alSigLog', '2', {'kind': 'Signed', 'who': 'Quinn', 'text': 'x'}, 1))), 'a signature in the log cannot be changed')
+own = {**lb, 'id': 'LB-2', 'by': 'Quinn', 'hist': []}
+ok(saved(put(quinn, doc('R', 'cbProt', 'LB-2', own))) and 'author' in why(put(quinn, doc('R', 'cbProt', 'LB-2', {**own, 'status': 'Effective', 'qa': 'Quinn'}, 1))), 'an author cannot approve their own record')
+ok('permission' in why(put(dee, doc('R', 'jds', 'JD-1', {'id': 'JD-1', 'prep': 'Ann', 'qa': 'Dee'}))), 'a department approver cannot give the QA approval')
+ok(sign(dee, 'Dee', 'Pass#Word1') == 200 and saved(put(dee, doc('R', 'jds', 'JD-1', {'id': 'JD-1', 'prep': 'Ann', 'dh': 'Dee'}))), 'but signs for the department')
+ok(sign(ike, 'Quinn', 'Pass#Word1') == 200 and saved(put(ike, doc('R', 'bpBatch', 'B-1', {'id': 'B-1', 'steps': [{'done': {'by': 'Ike', 'ver': {'by': 'Quinn'}}}]}))), 'a second person signs at the same screen')
+ok(refused(put(ann, doc('L', '_audit', 'f1', {'who': 'Quinn', 'action': 'Approved'}))), "an audit entry cannot carry someone else's name")
+ok(saved(put(ann, doc('L', 'alSigLog', 'x1', {'who': 'Ann', 'kind': 'Failed password'}))), 'a failed password is logged')
+tim = session('tim')
+ok(sign(tim, 'Tim', 'Pass#Word1') == 403 and refused(put(tim, doc('R', 'cbProt', 'LB-3', {**lb, 'id': 'LB-3', 'qa': 'Tim'}))), 'a temporary password cannot sign')
+mine = {**user('tim', 'qa'), 'pwH': 'server', 'mustChange': False}
+ok(refused(put(tim, doc('R', 'rmUsers', 'tim', mine, 1))), 'nor be kept')
+ok(call('POST', '/password-used', {'login': 'tim', 'password': 'Pass#Word1'}, tim)[1]['used'] is True and call('POST', '/password-used', {'login': 'tim', 'password': 'New#Pass11'}, tim)[1]['used'] is False
+   and call('POST', '/password-used', {'login': 'ann', 'password': 'x'}, tim)[0] == 403, 'only your own earlier passwords can be compared')
+ok(saved(put(tim, doc('R', 'rmUsers', 'tim', {**mine, 'pwH': pw_hash('tim', 'New#Pass11')}, 1))) and sign(tim, 'Tim', 'New#Pass11') == 200, 'the new password signs')
+ok(saved(put(sa, doc('R', 'rmUsers', 'tim', {k: v for k, v in mine.items() if k not in ('pwH', 'pwHist')}, 2))) and sign_in('tim', 'New#Pass11')[0] == 200, 'a restored account without a password keeps the one it had')
+ok(refused(put(sa, doc('R', 'cbProt', 'LB-9', {**good, 'id': 'LB-9'}))), 'a super administrator cannot bring in signed records without signing')
+ok(sign(sa, 'Superadmin' if account['name'] == 'Superadmin' else account['name'], 'Admin#Test2026') == 200 and saved(put(sa, doc('R', 'cbProt', 'LB-9', {**good, 'id': 'LB-9'}))), 'after signing, a backup can be restored')
+ok('permission' in why(put(sa, doc('R', 'cbProt', 'LB-10', {**good, 'id': 'LB-10', 'qa': account['name'], 'hist': []}))), 'a super administrator cannot give a QA approval')
 
 ok(put(ann, doc('R', 'dvRecs', 'X', '{bad'))[0] == 400, 'invalid JSON is refused')
 ok(put(ann, {**doc('R', 'dvRecs', 'X', {}), 'k': 'rmUsers'})[0] == 400, 'a row whose ID and collection differ is refused')

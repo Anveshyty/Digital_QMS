@@ -1676,7 +1676,7 @@ out.sort((a, b) => (a.t === 'O' ? 1 : 0) - (b.t === 'O' ? 1 : 0));
 if (out.length) {
 const res = await this.rsB.put(out, by);
 (res.docs || []).forEach((d) => { this.rsDocs[d.id] = d; this.rsSent[d.id] = d.del ? undefined : d.j; wrote++; });
-if (res.conflicts && res.conflicts.length) { this.rsApply(res.conflicts, { force: true }); this.stStatus('Saved, except ' + res.conflicts.length + ' record' + (res.conflicts.length === 1 ? '' : 's') + ' changed by someone else at the same moment. Their version is shown; repeat your change if it is still needed.', false); }
+if (res.conflicts && res.conflicts.length) { this.rsApply(res.conflicts, { force: true }); (res.refused || []).forEach((x) => { if (x.id.indexOf('L~') === 0 && plan.docs[x.id]) this.rsSent[x.id] = plan.docs[x.id].j; }); if (res.refused && res.refused.length) this.rsTell('Not saved: ' + res.refused[0].reason + (res.refused.length > 1 ? ' (' + res.refused.length + ' records)' : '') + ' The saved version is shown.'); else this.stStatus('Saved, except ' + res.conflicts.length + ' record' + (res.conflicts.length === 1 ? '' : 's') + ' changed by someone else at the same moment. Their version is shown; repeat your change if it is still needed.', false); }
 else if (wrote) this.stStatus('Saved to ' + ({ hosted: 'the shared storage', local: "this computer's database", api: 'the eQMS server' }[this.rsModeNow]) + ' at ' + this.stClock() + ' (' + wrote + ' row' + (wrote === 1 ? '' : 's') + ').', true);
 }
 } catch (e) {
@@ -1781,13 +1781,13 @@ const poll = async () => { try { const k = await call('GET', '/docs?since=' + Ma
 timer = setTimeout(poll, 4000); this.rsStop = () => clearTimeout(timer);
 return j.docs || [];
 },
-put: async (docs) => { const groups = []; let g = []; let sz = 0; docs.forEach((d) => { const l = (d.j || '').length + 200; if (g.length && sz + l > 6000000) { groups.push(g); g = []; sz = 0; } g.push(d); sz += l; }); if (g.length) groups.push(g); const out = { docs: [], conflicts: [] }; for (const gr of groups) { const j = await call('PUT', '/docs', { docs: gr.map((d) => ({ id: d.id, k: d.k, t: d.t, r: d.r, j: d.j, n: d.n || 0, del: !!d.del, base: d.v || 0 })) }); seq = Math.max(seq, j.seq || 0); out.docs = out.docs.concat(j.docs || []); out.conflicts = out.conflicts.concat(j.conflicts || []); } return out; }
+put: async (docs) => { docs = docs.slice().sort((a, b) => (b.k === 'alSigLog' ? 1 : 0) - (a.k === 'alSigLog' ? 1 : 0)); const groups = []; let g = []; let sz = 0; docs.forEach((d) => { const l = (d.j || '').length + 200; if (g.length && sz + l > 6000000) { groups.push(g); g = []; sz = 0; } g.push(d); sz += l; }); if (g.length) groups.push(g); const out = { docs: [], conflicts: [], refused: [] }; for (const gr of groups) { const j = await call('PUT', '/docs', { docs: gr.map((d) => ({ id: d.id, k: d.k, t: d.t, r: d.r, j: d.j, n: d.n || 0, del: !!d.del, base: d.v || 0 })) }); seq = Math.max(seq, j.seq || 0); out.docs = out.docs.concat(j.docs || []); out.conflicts = out.conflicts.concat(j.conflicts || []); out.refused = out.refused.concat(j.refused || []); } return out; }
 };
 }
 async rsApiSignIn(id, pw) {
 const be = this.rsB; if (!be || !be.session) return { ok: false, msg: 'The eQMS server is not reachable.' };
 try {
-const j = await be.session(id, pw); this.rsTok = j.token; this.rsWho = j.login; this.rsMailOn = !!j.mail;
+const j = await be.session(id, pw); this.rsTok = j.token; this.rsWho = j.login; this.rsLgH = this.uaHash(j.login, pw); this.rsMailOn = !!j.mail;
 if (j.bootstrap) { /* first run: the database is empty and the starting super administrator is accepted */ }
 await this.rsOpen('the eQMS server');
 return { ok: this.rsReady, msg: this.rsReady ? '' : 'Connected, but the records could not be loaded.' };
@@ -14813,13 +14813,15 @@ const a = this.state.auth; if (!a) return null;
 const u = (this.state.rmUsers || []).find((x) => x.name === a.name);
 return u && u.active ? u : null;
 }
-uaPwOk(name, pw) { const u = (this.state.rmUsers || []).find((x) => x.name === name); return !!u && !!u.pwH && u.pwH === this.uaHash(u.login, pw); }
+rsTell(msg) { this.stStatus(msg, false); let d = document.getElementById('rs-tell'); if (!d) { d = document.createElement('div'); d.id = 'rs-tell'; d.setAttribute('role', 'alert'); d.style.cssText = 'position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:200;display:flex;gap:16px;align-items:center;max-width:min(640px,calc(100vw - 32px));box-sizing:border-box;padding:14px 18px;border:1px solid #7A3A06;border-radius:10px;background:#FBEBD3;color:#7A3A06;font:14px/1.4 Inter,sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.2)'; const t = document.createElement('span'); const b = document.createElement('button'); b.type = 'button'; b.className = 'btn'; b.textContent = 'Close'; b.onclick = () => d.remove(); d.append(t, b); document.body.append(d); } d.firstChild.textContent = msg; }
+rsAsk(path, body) { try { const x = new XMLHttpRequest(); x.open('POST', window.EQMS_API + path, false); x.setRequestHeader('Content-Type', 'application/json'); x.setRequestHeader('Authorization', 'Bearer ' + this.rsTok); x.send(JSON.stringify(body)); return x.status === 200 ? JSON.parse(x.responseText) : {}; } catch (e) { return {}; } }
+uaPwOk(name, pw) { if (window.EQMS_API) return !!this.rsAsk('/sign', { name, password: String(pw || '') }).ok; const u = (this.state.rmUsers || []).find((x) => x.name === name); return !!u && !!u.pwH && u.pwH === this.uaHash(u.login, pw); }
 uaPolicy(pw, u) {
 const p = String(pw || '');
 if (p.length < 8) return 'The password needs at least 8 characters.';
 if (!/[A-Z]/.test(p) || !/[a-z]/.test(p) || !/[0-9]/.test(p) || !/[^A-Za-z0-9]/.test(p)) return 'The password needs an upper-case letter, a lower-case letter, a digit and a special character.';
 if (u && u.login && p.toLowerCase().indexOf(u.login.toLowerCase()) >= 0) return 'The password cannot contain the login ID.';
-if (u && (u.pwH === this.uaHash(u.login, p) || (u.pwHist || []).indexOf(this.uaHash(u.login, p)) >= 0)) return 'The password cannot be the current password or one of the last three.';
+if (u && (u.pwH === this.uaHash(u.login, p) || (window.EQMS_API && u.login === this.rsWho && this.rsAsk('/password-used', { login: u.login, password: p }).used) || (u.pwHist || []).indexOf(this.uaHash(u.login, p)) >= 0)) return 'The password cannot be the current password or one of the last three.';
 return '';
 }
 uaTemp() { const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ'; const a = 'abcdefghijkmnpqrstuvwxyz'; const pick = (s) => s[Math.floor(Math.random() * s.length)]; return 'Tmp' + pick(A) + pick(a) + pick(a) + Math.floor(1000 + Math.random() * 9000) + '#'; }
@@ -14853,7 +14855,7 @@ this.lgTxt.pw = '';
 if (!u) { say('The login ID or password is not correct.', false, { uaLog: log(null, id, 'Failed sign-in, unknown login ID', false) }); return; }
 if (!u.active) { say('The account ' + u.login + ' is deactivated. Contact the super administrator.', false, { uaLog: log(u, u.login, 'Sign-in refused, account deactivated', false) }); return; }
 if ((s.uaLock || {})[u.name]) { say('The account ' + u.login + ' is locked after three failed sign-in attempts. The super administrator unlocks it.', false, { uaLog: log(u, u.login, 'Sign-in refused, account locked', false) }); return; }
-if (u.pwH !== this.uaHash(u.login, pw)) {
+if ((window.EQMS_API ? this.rsLgH : u.pwH) !== this.uaHash(u.login, pw)) {
 const n = ((s.uaFail || {})[u.name] || 0) + 1; const fails = Object.assign({}, s.uaFail || {}, { [u.name]: n }); const locks = Object.assign({}, s.uaLock || {});
 if (n >= 3) locks[u.name] = { when: this.alStamp() };
 say('The login ID or password is not correct. Attempt ' + n + ' of 3.' + (n >= 3 ? ' The account ' + u.login + ' is now locked (21 CFR 11.300).' : ''), false, { uaFail: fails, uaLock: locks, uaLog: log(u, u.login, n >= 3 ? 'Failed sign-in, account locked' : 'Failed sign-in, attempt ' + n, false) });
@@ -14885,7 +14887,7 @@ cpOldVal: '', cpSetOld: (e) => { this.lgTxt.op = e.target.value; },
 cpSave: () => {
 if (!cu) return;
 const op = String(this.lgTxt.op || ''); const np = String(this.lgTxt.np || ''); const np2 = String(this.lgTxt.np2 || '');
-if (cu.pwH !== this.uaHash(cu.login, op)) { say('The current password is not correct.'); return; }
+if (!this.uaPwOk(cu.name, op)) { say('The current password is not correct.'); return; }
 const e0 = this.uaPolicy(np, cu); if (e0) { say(e0); return; }
 if (np !== np2) { say('The two new passwords are not the same.'); return; }
 this.lgTxt = {};
