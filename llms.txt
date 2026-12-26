@@ -9,7 +9,7 @@ The app on this site is for evaluation. Records stay in the open browser tab and
 - [Overview in Markdown](https://sqlcloudly.com/index.md): what eQMS does, with every module
 - [App](https://sqlcloudly.com/): the app itself, which needs JavaScript and a sign-in
 - [About](https://sqlcloudly.com/about.html): what eQMS is and how this version stores data
-- [Contact](https://sqlcloudly.com/contact.html): where to ask questions
+- [Contact](https://sqlcloudly.com/contact.html): phone number and where to ask questions
 - [Terms and privacy](https://sqlcloudly.com/terms.html): terms of use and data handling
 
 ## For agents
