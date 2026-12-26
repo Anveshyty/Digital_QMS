@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 require __DIR__ . '/rules.php';
 require __DIR__ . '/workflow.php';
+require __DIR__ . '/equipment.php';
 
 const SESSION_HOURS = 8;
 const MAX_FAILS = 5;          // per login ID, then locked for LOCK_MINUTES
@@ -263,8 +264,8 @@ function save(PDO $db, array $docs, array $user, ?string $ip): array
     $saved = [];
     $conflicts = [];
     $refused = [];
-    // Signatures first, then training: the records saved with them depend on them. Removals last.
-    $rank = fn($d) => ['alSigLog' => 0, 'trRecs' => 1][$d['k']] ?? ($d['del'] ? 3 : 2);
+    // Signatures first, then training and equipment: the records saved with them depend on them. Removals last.
+    $rank = fn($d) => $d['del'] ? 4 : ['alSigLog' => 0, 'trRecs' => 1, 'eqStd' => 1, 'eqList' => 2, 'bpEqSt' => 2, 'liRec' => 2][$d['k']] ?? 3;
     usort($docs, fn($a, $b) => $rank($a) <=> $rank($b));
     $blocked = [];
     $db->beginTransaction();

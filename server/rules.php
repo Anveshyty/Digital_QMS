@@ -33,10 +33,15 @@ final class Rules
     private const SIGNED_STAMP = '/^(qa|qaBy|smBy|ap|apBy|rv|rev|dh|ver|rel|decBy|closedBy|(init|qa|sm)Approver)$/D';
     private const SIGNED_STATUS = '/\b(approved|effective|closed|released|qualified|disqualified|accepted|rejected|obsolete)\b/i';
 
+    /** Records that are never removed. */
+    private const KEPT = ['trRecs' => 'Training records are withdrawn, not removed.', 'eqList' => 'Equipment is not removed from the register.',
+        'eqStd' => 'Reference standards are not removed from the register.', 'bpEqSt' => 'The cleaning status of equipment is not removed.'];
+
     private array $users = []; // name => account
     private array $perms = []; // role => permissions
     private bool $superadmin;
     private Workflow $workflow;
+    private Equipment $equipment;
     /** Collections that this save turns from one row per record into one row for all, or back => their records before it. */
     private array $converted = [];
     private array $rowsKept = []; // of those: the records that are in this save
@@ -54,8 +59,10 @@ final class Rules
             }
         }
         $this->superadmin = $this->has($user['roles'], 'superadmin');
-        $this->workflow = new Workflow($db, $this->users, fn($name, $permission) => $this->has($this->users[$name]['roles'] ?? [], $permission),
-            fn($name) => $name === $user['name'] || $this->signedRecently($name), $user['name']);
+        $can = fn($name, $permission) => $this->has($this->users[$name]['roles'] ?? [], $permission);
+        $here = fn($name) => $name === $user['name'] || $this->signedRecently($name);
+        $this->workflow = new Workflow($db, $this->users, $can, $here, $user['name']);
+        $this->equipment = new Equipment($db, $can, $here, fn($name) => $this->signedRecently($name), $user['name']);
     }
 
     /**
@@ -65,6 +72,7 @@ final class Rules
      */
     public function begin(array $docs): void
     {
+        $this->equipment->begin($docs);
         $kinds = [];
         foreach ($docs as $d) {
             if (!$d['del'] && in_array($d['t'], ['R', 'V'], true)) {
@@ -133,7 +141,7 @@ final class Rules
                 }
                 return;
             }
-            $this->need($k !== 'trRecs' || $cur === null || (bool) $cur['deleted'] || $this->restores(), 'Training records are withdrawn, not removed.');
+            $this->need(!isset(self::KEPT[$k]) || $cur === null || (bool) $cur['deleted'] || $this->restores(), self::KEPT[$k] ?? '');
             $this->need($cur === null || (bool) $cur['deleted'] || $this->signedRecently(null), 'Removing a record needs an electronic signature.');
             return;
         }
@@ -184,7 +192,7 @@ final class Rules
             $before[$key($r)] = $same;
         }
         foreach ($whole ? array_merge(...array_values($before)) : [] as $r) {
-            $this->need($coll !== 'trRecs' || $this->restores(), 'Training records are withdrawn, not removed.');
+            $this->need(!isset(self::KEPT[$coll]) || $this->restores(), self::KEPT[$coll] ?? '');
             $this->need($this->workflow->isFresh($coll, $r) || $this->signedRecently(null), 'Removing a record needs an electronic signature.');
         }
     }
@@ -246,6 +254,8 @@ final class Rules
             $this->need($why === null || $this->restores(), (string) $why);
             $late = $this->restored ? null : $this->workflow->training($coll, $old, $new);
             $this->need($late === null, (string) $late);
+            $why = $this->restored ? null : $this->equipment->check($coll, $old, $new);
+            $this->need($why === null || $this->restores(), (string) $why);
         }
     }
 
@@ -278,6 +288,7 @@ final class Rules
         if (!$isStatus && !$isStamp) {
             return;
         }
+        $parent = $parent === 'lastOos' ? 'oos' : $parent; // where equipment keeps its event after the return to service
         $id = "$parent.$key=" . (is_string($v) ? $v : '1');
         $out[$id] ??= ['n' => 0, 'name' => $isStamp ? $v : null, 'perm' => self::NEEDS[$key] ?? self::NEEDS[$parent] ?? null,
             'sign' => $isStatus || preg_match(self::SIGNED_STAMP, $key) || preg_match(self::SIGNED_STAMP, $parent)];

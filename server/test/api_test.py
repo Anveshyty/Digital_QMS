@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -318,6 +319,107 @@ ok('training is not complete: Tom' in why(put(cal, sop_doc(released, 4))), 'it i
 ok(saved(put(tom, tr(next_step(reading, 'Tom', step=1, done=day(0)), 1))) and 'Document controller' in why(put(eli, sop_doc({**released, 'effBy': 'Eli', 'log': sop['log'] + [{'who': 'Eli'}]}, 4))) and
    saved(put(cal, sop_doc(released, 4))), 'after that a document controller makes it effective')
 ok('new version' in why(put(cal, sop_doc(move(released, 'Cal', stage=0, eff=''), 5))), 'an effective document does not go back')
+
+# ---- equipment
+def equipment(n, **more):
+    return {'id': n, 'name': n, 'lb': '', 'calFreq': 12, 'calLast': day(-30), 'pmFreq': 6, 'pmLast': day(-30), 'status': 'In use', 'oos': None, 'cals': [], 'pms': [], 'hist': [{'who': 'x', 'text': 'Created'}], **more}
+
+
+eq = lambda r, base: doc('R', 'eqList', r['id'], r, base)
+std = {'id': 'STD-1', 'name': 'Weights', 'valid': day(200), 'cert': 'C-1'}
+ok('cannot add equipment' in why(put(eli, eq(equipment('EQ-X'), 0))) and 'cannot add' in why(put(eli, doc('R', 'eqStd', 'STD-X', {**std, 'id': 'STD-X'}))), 'only a person who keeps the masters adds equipment and standards')
+ok(saved(put(sa, *[eq(equipment(n, **more), 0) for n, more in (('EQ-1', {'lb': 'BK-9'}), ('EQ-CAL', {'calLast': day(-400)}), ('EQ-PM', {'pmLast': day(-200)}), ('EQ-NONE', {'calFreq': 0, 'pmFreq': 0, 'calLast': day(-900)}), ('EQ-2', {}))],
+             doc('R', 'eqStd', 'STD-1', std), doc('R', 'eqStd', 'STD-OLD', {**std, 'id': 'STD-OLD', 'valid': day(-5)}), doc('R', 'dvRecs', 'DEV-EQ', {**dev, 'id': 'DEV-EQ', 'by': 'Eli'}))), 'equipment and standards are registered')
+made = {'id': 'B-8', 'status': 'In progress', 'steps': [{'no': i, 't': 'equip', 'done': None} for i in range(1, 6)] + [{'no': 6, 't': 'material', 'done': None}], 'hist': []}
+ok(saved(put(eli, doc('R', 'bpBatch', 'B-8', made))), 'a batch is started')
+
+
+def step_done(record, no, **done):
+    return {**record, 'steps': [{**x, 'done': {'by': 'Eli', **done}} if x['no'] == no else x for x in record['steps']]}
+
+
+b8 = lambda r, base: doc('R', 'bpBatch', 'B-8', r, base)
+ok('calibration was due' in why(put(eli, b8(step_done(made, 1, v='EQ-CAL'), 1))) and 'maintenance was due' in why(put(eli, b8(step_done(made, 1, v='EQ-PM'), 1))), 'a batch step cannot use equipment that is overdue')
+ok('calibration was due' in why(put(eli, b8(step_done(made, 6, v='10', bal='EQ-CAL'), 1))), 'nor weigh on it')
+made = step_done(made, 1, v='EQ-1')
+ok(saved(put(eli, b8(made, 1))) and saved(put(eli, b8(step_done(made, 2, v='EQ-NONE'), 2))), 'it can use equipment that is in date, or that needs no calibration')
+made = step_done(made, 2, v='EQ-NONE')
+use = {'id': 'EUL-1', 'kind': 'use', 'eq': 'EQ-CAL', 'status': 'Active', 'by': 'Eli', 'rows': [], 'hist': []}
+row = lambda n, act: {'n': n, 'act': act, 'stBy': 'Eli', 'en': '', 'enBy': '', 'rev': None}
+lf = lambda r, base: doc('R', 'lfRecs', r['id'], r, base)
+ok(saved(put(eli, lf(use, 0))) and 'was due' in why(put(eli, lf({**use, 'rows': [row(1, 'Production (batch)')]}, 1))) and saved(put(eli, lf({**use, 'rows': [row(1, 'Calibration')]}, 1))), 'a usage log takes the calibration of overdue equipment, not production')
+ok('was due' in why(put(eli, lf({'id': 'NVPC-1', 'kind': 'nvpc', 'eq': 'EQ-CAL', 'status': 'In progress', 'by': 'Eli', 'hist': []}, 0))) and 'not in the equipment register' in why(put(eli, lf({'id': 'NVPC-1', 'kind': 'nvpc', 'eq': 'ZZ', 'status': 'In progress', 'by': 'Eli', 'hist': []}, 0))), 'particle monitoring needs a counter in date')
+ok('was due' in why(put(eli, doc('R', 'epRecs', 'EPR-1', {'id': 'EPR-1', 'eq': 'EQ-PM', 'status': 'In review', 'by': 'Eli', 'hist': []}))), 'a printout needs usable equipment')
+fmt = {'id': 'F-1', 'ver': '1.0', 'status': 'Draft', 'by': 'Eli', 'fields': [{'k': 'f1', 't': 'eq', 'sec': 'c'}, {'k': 'f2', 't': 'text', 'sec': 'c'}], 'hist': []}
+elog = {'id': 'ELG-1', 'fid': 'F-1', 'ver': '1.0', 'status': 'Active', 'by': 'Eli', 'head': {}, 'entries': [], 'hist': []}
+line = lambda no, **vals: {'no': no, 'vals': vals, 'by': 'Eli', 'corr': []}
+ok(saved(put(eli, doc('R', 'fdFmts', 'F-1', fmt), doc('R', 'fdLogs', 'ELG-1', elog))) and 'was due' in why(put(eli, doc('R', 'fdLogs', 'ELG-1', {**elog, 'entries': [line(1, f1='EQ-CAL', f2='x')]}, 1))) and
+   saved(put(eli, doc('R', 'fdLogs', 'ELG-1', {**elog, 'entries': [line(1, f1='EQ-1', f2='EQ-CAL')]}, 1))), 'nor can it be entered in a designed log')
+
+book = {'id': 'BK-9', 'status': 'Active', 'labHold': '', 'entries': [], 'hist': []}
+entry = lambda n, **more: {'id': f'E{n}', 'no': n, 'by': 'Eli', 'status': 'Entered', 'corrects': '', **more}
+bk = lambda r, base: doc('R', 'lbBook', 'BK-9', r, base)
+ok(saved(put(eli, bk(book, 0))) and saved(put(eli, bk({**book, 'entries': [entry(1)]}, 1))), 'the logbook of usable equipment takes entries')
+book['entries'] = [entry(1)]
+
+cal_rec = lambda n, **more: {'id': f'CAL-{n}', 'when': day(0), 'by': 'Eli', 'std': 'STD-1', 'res': 'Pass', 'cert': 'CR-26-1', 'ver': None, **more}
+e1 = equipment('EQ-1', lb='BK-9')
+ok('plan of EQ-1' in why(put(eli, eq(next_step(e1, 'Eli', calFreq=99), 1))) and 'second person verifies' in why(put(eli, eq(next_step(e1, 'Eli', calLast=day(0)), 1))) and 'preventive maintenance' in why(put(eli, eq(next_step(e1, 'Eli', pmLast=day(0)), 1))), 'plans and dates cannot be edited')
+ok('expired' in why(put(eli, eq(next_step(e1, 'Eli', cals=[cal_rec(1, std='STD-OLD')]), 1))) and 'not in the register' in why(put(eli, eq(next_step(e1, 'Eli', cals=[cal_rec(1, std='NO')]), 1))), 'a calibration needs a standard within its validity')
+ok('on the day' in why(put(eli, eq(next_step(e1, 'Eli', cals=[cal_rec(1, when=day(-9))]), 1))), 'and is not backdated')
+ok('out of tolerance, so' in why(put(eli, eq(next_step(e1, 'Eli', cals=[cal_rec(1, res='Out of tolerance')]), 1))), 'equipment out of tolerance cannot stay in use')
+oos = {'kind': 'cal', 'why': 'calibration CAL-1 out of tolerance', 'when': day(0), 'by': 'Eli', 'dev': '', 'impact': ''}
+bad = next_step(e1, 'Eli', cals=[cal_rec(1, res='Out of tolerance')], status='Out of service', oos=oos)
+b8_three = step_done(made, 3, v='EQ-1')
+ok(saved(put(eli, b8(b8_three, 3), eq(bad, 1))) and len(call('GET', '/docs?since=0', token=eli)[1]['docs']) > 0, 'use just before the calibration, in the same save, still counts')
+made = b8_three
+ok('out of service' in why(put(eli, b8(step_done(made, 4, v='EQ-1'), 4))) and 'out of service' in why(put(eli, bk({**book, 'entries': book['entries'] + [entry(2)]}, 2))), 'after that its use is blocked, in batches and in its logbook')
+ok('out of service' in why(put(eli, bk({**book, 'entries': book['entries'] + [entry(2, corrects=1)]}, 2))) and saved(put(eli, bk({**book, 'entries': [entry(1, status='Corrected'), entry(2, corrects=1)]}, 2))), 'but an earlier line can be corrected')
+ok('out of service' in why(put(eli, doc('R', 'ooRec', 'OOS-1', {'id': 'OOS-1', 'status': 'Phase 1', 'by': 'Eli', 'instr': 'BK-9', 'hist': []}))), 'its result is not reported as an OOS')
+ok('not issued' in why(put(eli, doc('R', 'icReqs', 'REQ-9', {'id': 'REQ-9', 'status': 'Requested', 'kind': 'Logbook', 'eq': 'EQ-1', 'requester': 'Eli'}))), 'nor a logbook issued for it')
+back = lambda r, who: next_step(r, who, status='In use', oos=None, lastOos=r['oos'])
+ok('QA approver' in why(put(eli, eq(back(bad, 'Eli'), 2))) and sign(bea, 'Bea', 'Pass#Word1') == 200 and 'Link the deviation' in why(put(bea, eq(back(bad, 'Bea'), 2))), 'it returns to service only by QA, after the deviation is linked')
+ok('cannot be changed' in why(put(eli, eq(next_step(bad, 'Eli', oos={**oos, 'kind': 'manual'}), 2))) and 'deviation that exists' in why(put(eli, eq(next_step(bad, 'Eli', oos={**oos, 'dev': 'NO', 'impact': 'All results since May were checked'}), 2))), 'the event stays as it was, with a real deviation')
+bad = next_step(bad, 'Eli', oos={**oos, 'dev': 'DEV-EQ', 'impact': 'All results since May were checked'})
+ok(saved(put(eli, eq(bad, 2))) and 'needs a calibration' in why(put(bea, eq(back(bad, 'Bea'), 3))), 'and it needs a new calibration')
+ok('still waiting' in why(put(eli, eq(next_step(bad, 'Eli', cals=bad['cals'] + [cal_rec(2)]), 3))), 'the earlier calibration is verified first')
+ver = lambda r, who, **more: next_step(r, who, cals=r['cals'][:-1] + [{**r['cals'][-1], 'ver': {'by': who, 'when': day(0)}}], **more)
+ok('second person' in why(put(eli, eq(ver(bad, 'Eli'), 3))) and sign(ora, 'Ora', 'Pass#Word1') == 200 and saved(put(ora, eq(ver(bad, 'Ora'), 3))), 'by a second person')
+bad = ver(bad, 'Ora')
+bad = next_step(bad, 'Eli', cals=bad['cals'] + [cal_rec(2)])
+ok(saved(put(eli, eq(bad, 4))) and 'records of EQ-1 cannot be changed' in why(put(eli, eq(next_step(bad, 'Eli', cals=[{**bad['cals'][0], 'res': 'Pass'}, bad['cals'][1]]), 5))), 'a recorded result cannot be changed')
+ok('second person verifies' in why(put(ora, eq(ver(bad, 'Ora'), 5))) and saved(put(ora, eq(ver(bad, 'Ora', calLast=day(0)), 5))), 'the verified pass moves the due date')
+bad = ver(bad, 'Ora', calLast=day(0))
+ok(saved(put(bea, eq(back(bad, 'Bea'), 6))) and saved(put(eli, b8(step_done(made, 4, v='EQ-1'), 4))), 'QA returns it to service, and it can be used again')
+made = step_done(made, 4, v='EQ-1')
+
+e2 = equipment('EQ-2')
+repair = lambda kind: {'id': 'PM-1', 'when': day(0), 'by': 'Eli', 'kind': kind, 'note': 'Replaced the drive belt'}
+ok('breakdown repair' in why(put(eli, eq(next_step(e2, 'Eli', pms=[repair('Breakdown repair')]), 1))), 'equipment is out of service after a repair')
+broken = next_step(e2, 'Eli', pms=[repair('Breakdown repair')], status='Out of service', oos={**oos, 'kind': 'repair', 'why': 'breakdown repair PM-1'})
+ok(saved(put(eli, eq(broken, 1))) and 'needs a calibration' in why(put(bea, eq(back(broken, 'Bea'), 2))) and 'altered' in why(put(bea, eq({**back(broken, 'Bea'), 'hist': []}, 2))), 'until it is calibrated')
+ok('not removed' in why(put(bea, {**eq(broken, 2), 'del': True})), 'equipment is not removed from the register')
+pm = next_step(equipment('EQ-PM', pmLast=day(-200)), 'Eli', pms=[repair('Preventive maintenance')], pmLast=day(0))
+ok(saved(put(eli, eq(pm, 1), b8(step_done(made, 5, v='EQ-PM'), 5))), 'maintenance makes overdue equipment usable, also in the same save')
+made = step_done(made, 5, v='EQ-PM')
+
+clean = lambda **more: {'id': 'EQ-1', 'hold': 72, 'camp': 3, 'last': int(time.time() * 1000) - 80 * 3600000, 'type': 'Full cleaning', 'by': 'Eli', 'used': [], 'hist': [{'who': 'Eli', 'text': 'x'}], **more}
+b9 = {'id': 'B-9', 'status': 'In progress', 'steps': [{'no': 1, 't': 'equip', 'done': None}], 'hist': []}
+b9_use = doc('R', 'bpBatch', 'B-9', step_done(b9, 1, v='EQ-1'), 1)
+st = lambda r, base: doc('R', 'bpEqSt', 'EQ-1', r, base)
+ok(saved(put(eli, st(clean(), 0), doc('R', 'bpBatch', 'B-9', b9))) and 'hold time' in why(put(eli, b9_use)), 'equipment is used within its clean hold time')
+ok('set and signed by a QA' in why(put(eli, st(next_step(clean(), 'Eli', hold=720), 1))) and 'not possible' in why(put(eli, st(next_step(clean(), 'Eli', last=int(time.time() * 1000) + 9000000), 1))), 'its hold time is set by QA, and a cleaning is not dated ahead')
+washed = next_step(clean(), 'Eli', last=int(time.time() * 1000), used=['B-1', 'B-2', 'B-3'], type='Partial')
+ok(saved(put(eli, st(washed, 1))) and 'campaign limit' in why(put(eli, b9_use)) and 'full cleaning' in why(put(eli, st(next_step(washed, 'Eli', used=[]), 2))), 'the campaign limit holds until a full cleaning')
+washed = next_step(washed, 'Eli', last=int(time.time() * 1000) + 5, used=[], type='Full cleaning')
+ok(saved(put(eli, st(washed, 2))) and 'not counted' in why(put(eli, b9_use)) and saved(put(eli, st(next_step(washed, 'Eli', used=['B-9']), 3), b9_use)), 'after it the use is counted and saved')
+
+li = {'id': 'LI-1', 'status': 'Reported', 'reporter': 'Eli', 'instr': 'BK-9', 'hold': 'BK-9', 'hist': []}
+held = {**book, 'entries': [entry(1, status='Corrected'), entry(2, corrects=1)], 'labHold': 'LI-1'}
+ok(saved(put(eli, doc('R', 'liRec', 'LI-1', li), bk(held, 3))) and 'out of use under LI-1' in why(put(eli, bk({**held, 'entries': held['entries'] + [entry(3)]}, 4))), 'an instrument on hold by the laboratory takes no entries')
+ok('until QA closes LI-1' in why(put(eli, bk({**held, 'labHold': ''}, 4))) and 'stays out of use' in why(put(eli, doc('R', 'liRec', 'LI-1', {**li, 'hold': ''}, 1))), 'and the hold ends only with the investigation')
+ok(walk(bea, 'liRec', li, 'Investigation', 'QA review') and sign(bea, 'Bea', 'Pass#Word1') == 200 and saved(put(bea, bk({**held, 'labHold': ''}, 4), doc('R', 'liRec', 'LI-1', {**li, 'status': 'Closed', 'hold': ''}, 3))), 'closing it gives the instrument back')
+ok(saved(put(eli, doc('R', 'vpProj', 'VP-9', {'id': 'VP-9', 'lb': 'BK-9', 'retired': '', 'docs': {k: {'status': 'Draft'} for k in ('urs', 'ra', 'rpt')}, 'prots': [], 'hist': []}))) and 'not qualified' in why(put(eli, bk({**held, 'labHold': '', 'entries': held['entries'] + [entry(3)]}, 5))), 'equipment under qualification takes no entries')
 
 ok(put(ann, doc('R', 'dvRecs', 'X', '{bad'))[0] == 400, 'invalid JSON is refused')
 ok(put(ann, {**doc('R', 'dvRecs', 'X', {}), 'k': 'rmUsers'})[0] == 400, 'a row whose ID and collection differ is refused')

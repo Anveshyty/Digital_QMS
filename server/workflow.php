@@ -217,7 +217,7 @@ final class Workflow
      */
     public function history(string $coll, ?array $old, array $new): ?string
     {
-        if (!isset(self::FLOWS[$coll]) && !in_array($coll, ['trRecs', 'dcDocs'], true)) {
+        if (!isset(self::FLOWS[$coll]) && !in_array($coll, ['trRecs', 'dcDocs', 'eqList', 'bpEqSt'], true)) {
             return null;
         }
         $key = $coll === 'dcDocs' ? 'log' : 'hist';
