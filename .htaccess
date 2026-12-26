@@ -10,7 +10,8 @@ RewriteRule ^mcp/?$ mcp.php [L]
 
 <IfModule mod_headers.c>
 <FilesMatch "^index\.(html|md)$">
-Header set Link "</llms.txt>; rel=\"alternate\"; type=\"text/plain\", </index.md>; rel=\"alternate\"; type=\"text/markdown\""
+# No inner quotes: LiteSpeed sends the backslashes that would escape them.
+Header set Link "</llms.txt>; rel=alternate, </index.md>; rel=alternate"
 # One URL has two formats, so caches must not hand one visitor the other's.
 Header merge Vary Accept
 Header set Cache-Control "no-cache"
