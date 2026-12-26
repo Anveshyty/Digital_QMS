@@ -9,6 +9,7 @@ import hashlib
 import json
 import pathlib
 import re
+import os
 import sys
 import time
 import urllib.error
@@ -648,5 +649,33 @@ ok(call('GET', '/docs?since=0', token=ida)[0] == 401, 'signing out ends the sess
 for _ in range(5):
     sign_in('ida', 'wrong')
 ok(sign_in('ida', 'Pass#Word1')[0] == 423, 'five wrong passwords lock the login ID')
+
+# nobody knows the superadmin password: a file in the private folder gives a new temporary one, once
+ask = os.path.join(os.path.dirname(sys.argv[2]), 'eqms-reset-superadmin.txt')
+docs_now = lambda t: {d['id']: d for d in call('GET', '/docs?since=0', token=t)[1]['docs']}
+was = docs_now(sa)
+acct = was['R~rmUsers~superadmin']
+lock = was.get('V~uaLock')
+name = json.loads(acct['j'])['name']
+saved(put(sa, doc('V', 'uaLock', '', {name: {'when': 'x'}, 'Someone': {'when': 'x'}}, lock['v'] if lock else 0)))
+for _ in range(6):
+    locked = sign_in('superadmin', 'wrong')
+ok(locked[0] == 423, 'the superadmin is locked')
+open(ask, 'w').close()
+with concurrent.futures.ThreadPoolExecutor(8) as pool:
+    health = list(pool.map(lambda i: call('GET', '/health')[0], range(16)))
+ok(set(health) == {200} and not os.path.exists(ask), 'the file is used and removed')
+fresh = re.search(r'Temporary password: (\S+)', open(sys.argv[2]).read())[1]
+ok(fresh != first and call('GET', '/docs?since=0', token=sa)[0] == 401, 'a new password, and the open sessions end')
+got = sign_in('superadmin', fresh)
+ok(got[0] == 200, 'the new password works at once, although the account was locked')
+now = docs_now(got[1]['token'])
+u = json.loads(now['R~rmUsers~superadmin']['j'])
+ok(u['mustChange'] and now['R~rmUsers~superadmin']['v'] == acct['v'] + 1 and u['hist'][-1]['text'].startswith('Password reset by the owner'), 'reset once, in the history, and it must be changed')
+ok(list(json.loads(now['V~uaLock']['j'])) == ['Someone'], 'other locked accounts stay locked')
+changed = {k for k in now if k not in was or was[k]['v'] != now[k]['v']}
+ok(all(k in ('R~rmUsers~superadmin', 'V~uaLock') or k.startswith('L~uaLog~') for k in changed) and set(was) <= set(now), 'no other record changed')
+call('GET', '/health')
+ok(sign_in('superadmin', fresh)[0] == 200, 'without the file nothing is reset')
 print('FAILED: %d' % failed)
 sys.exit(bool(failed))

@@ -191,7 +191,7 @@ function textHash(string $s): string
 
 // The app's own starting password is published in its JavaScript, so the first account gets a random one instead.
 // It is written next to the settings, where only the owner of the hosting account can read it.
-function createSuperadmin(PDO $db): void
+function temporaryPassword(): string
 {
     $password = 'Tmp' . chr(random_int(65, 90)) . bin2hex(random_bytes(6)) . '#' . random_int(10, 99);
     $file = dirname(configFile()) . '/eqms-first-password.txt';
@@ -201,6 +201,12 @@ function createSuperadmin(PDO $db): void
         throw new ApiError(503, 'The first password could not be written to the private folder.');
     }
     chmod($file, 0600);
+    return $password;
+}
+
+function createSuperadmin(PDO $db): void
+{
+    $password = temporaryPassword();
     $day = date('d M Y');
     $user = [
         'name' => 'Super administrator', 'dept' => 'IT', 'roles' => ['superadmin'], 'active' => true, 'login' => 'superadmin',
@@ -212,6 +218,51 @@ function createSuperadmin(PDO $db): void
         doc('R', 'rmUsers', 'superadmin', encode($user)),
         doc('O', 'rmUsers', null, '["superadmin"]'),
     ], ['login' => '(system)', 'name' => 'System'], null);
+}
+
+/**
+ * When nobody knows the superadmin password: the owner of the hosting account puts a file with this name next to the settings.
+ * The next request removes it, gives the account a new temporary password in eqms-first-password.txt, and ends its sessions.
+ */
+function resetSuperadmin(PDO $db): void
+{
+    $ask = dirname(configFile()) . '/eqms-reset-superadmin.txt';
+    if (!is_file($ask)) {
+        return;
+    }
+    run($db, "SELECT GET_LOCK('eqms_install', 20)")->fetchColumn();
+    clearstatcache();
+    // Removed first: a file that cannot be removed would reset the password again and again.
+    if (is_file($ask) && @unlink($ask)) {
+        $row = findRow($db, 'R~rmUsers~superadmin');
+        if (!$row) {
+            throw new ApiError(503, 'There is no superadmin account to reset.');
+        }
+        $u = json_decode($row['body'], true);
+        $day = date('d M Y');
+        $text = 'Password reset by the owner of the hosting account, and the account unlocked. The temporary password must be changed at the next sign-in.';
+        $old = array_slice(array_merge([$u['pwH'] ?? ''], $u['pwHist'] ?? []), 0, 3);
+        $u = array_merge($u, ['pwH' => password_hash(passwordHash('superadmin', temporaryPassword()), PASSWORD_BCRYPT), 'pwHist' => array_values(array_filter($old)),
+            'pwSet' => $day, 'mustChange' => true, 'active' => true, 'hist' => array_merge($u['hist'] ?? [], [['when' => $day, 'who' => 'System', 'text' => $text]])]);
+        unset($u['tmpUntil']);
+        $entry = encode(['when' => date('d M Y H:i'), 'login' => 'superadmin', 'name' => $u['name'], 'event' => 'Password reset by the owner of the hosting account', 'ok' => true]);
+        $docs = [doc('R', 'rmUsers', 'superadmin', encode($u), (int) $row['version']),
+            doc('L', 'uaLog', substr(hash('sha256', $entry . microtime()), 0, 16), $entry, 0, floor(microtime(true) * 1000) * 1000)];
+        foreach (['uaLock', 'alLock'] as $k) {
+            $lock = findRow($db, "V~$k");
+            $names = $lock && !$lock['deleted'] ? (json_decode($lock['body'], true) ?: []) : [];
+            if (isset($names[$u['name']])) {
+                unset($names[$u['name']]);
+                $docs[] = doc('V', $k, null, $names ? encode($names) : '{}', (int) $lock['version']);
+            }
+        }
+        $done = save($db, $docs, ['login' => '(system)', 'name' => 'System'], null);
+        if ($done['conflicts'] || $done['refused']) {
+            throw new ApiError(503, 'The superadmin password could not be reset. Put the file there again.');
+        }
+        logSession($db, 'superadmin', 'unlocked', '', 'Password reset by the owner of the hosting account');
+    }
+    run($db, "SELECT RELEASE_LOCK('eqms_install')")->fetchColumn();
 }
 
 // ---- records
@@ -494,7 +545,7 @@ function checkPassword(PDO $db, string $login, string $password, string $ip, boo
     run($db, 'SELECT GET_LOCK(?, 10)', ['eqms_login_' . substr(hash('sha256', $ip), 0, 32)])->fetchColumn();
     // A correct password starts the count again.
     $fails = (int) run($db, "SELECT COUNT(*) FROM api_session_log WHERE user_login = ? AND event = 'failed' AND at > UTC_TIMESTAMP(3) - INTERVAL " . LOCK_MINUTES . " MINUTE
-        AND log_id > COALESCE((SELECT MAX(log_id) FROM api_session_log WHERE user_login = ? AND event IN ('in', 'signed')), 0)", [$login, $login])->fetchColumn();
+        AND log_id > COALESCE((SELECT MAX(log_id) FROM api_session_log WHERE user_login = ? AND event IN ('in', 'signed', 'unlocked')), 0)", [$login, $login])->fetchColumn();
     if ($fails >= MAX_FAILS || countEvents($db, 'client_ip', $ip, 'failed', LOCK_MINUTES) >= MAX_FAILS_IP) {
         logSession($db, $login, 'refused', $ip, 'Locked after repeated failures');
         throw new ApiError(423, 'Locked');
@@ -684,6 +735,7 @@ function main(): never
         }
         $db = connect();
         install($db);
+        resetSuperadmin($db);
         switch ($route) {
             case 'GET /health':
                 reply(200, ['ok' => true, 'store' => 'mysql', 'time' => gmdate('c')]);
