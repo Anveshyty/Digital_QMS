@@ -73,7 +73,7 @@ PATCHES = [
      (ROOT / 'tools/merge.js').read_text('utf-8').replace('\n},\n', '\n}\n') + 'rsApply(list, opts) {\nconst mixed = this.rsMixed = {}; let clash = []; let notes = [];\n'),
     # A batch record goes together with the lots, equipment and deviations that were saved with its steps.
     ('list.forEach((d) => { if (!d || !d.id) return; if (d.gone) delete this.rsDocs[d.id];',
-     'list.forEach((d) => { if (d && d.t === \'R\' && (this.rsWay || {})[d.id] === d.j && dirty[d.id]) { this.rsSent[d.id] = d.j; if (dirty[d.id].j === d.j) delete dirty[d.id]; } });\n'
+     'list.forEach((d) => { if (d && (d.t === \'R\' || (d.t === \'V\' && !o.force && d.by === ((this.uaCur() || {}).name || \'System\'))) && (this.rsWay || {})[d.id] === d.j && dirty[d.id]) { this.rsSent[d.id] = d.j; if (dirty[d.id].j === d.j) delete dirty[d.id]; } });\n'
      'const rest = this.rsMixRest(list, dirty, o.refused || []);\n'
      'const linked = this.rsMixLinked(list, dirty, o.refused || []); clash = linked.clash; notes = linked.notes.concat(rest.notes); linked.docs = Object.assign({}, rest.docs, linked.docs);\n'
      'list.forEach((d) => { if (!d || !d.id) return; '
@@ -85,7 +85,17 @@ PATCHES = [
     ('const patch = {}; let audit = null;\nObject.keys(keys)',
      'Object.keys(linked.docs).forEach((id) => { const j = linked.docs[id]; const k = id.split(\'~\')[1]; keys[k] = 1; if (id[0] === \'V\' && rest.set[k] === undefined) return; if (j === null || j === this.rsSent[id]) delete dirty[id]; else dirty[id] = Object.assign({ id, k, t: \'R\' }, dirty[id], { j }); if (this.rsBusy) this.rsAgain = true; else this.rsDirty(); });\n'
      'const patch = {}; let audit = null;\nObject.keys(keys)'),
-    ('const res = await this.rsB.put(out, by);', 'this.rsWay = {}; out.forEach((d) => { if (d.t === \'R\') this.rsWay[d.id] = d.j; }); const res = await this.rsB.put(out, by);'),
+    # A form that is not submitted yet is the person's own: the parts of a new document number, the people of a new media fill
+    # and the action items of a new change request.
+    ('Object.keys(snap).forEach((k) => {\nconst v = snap[k];\nif (L[k]', 'Object.keys(snap).forEach((k) => {\nif (this.rsForm(k)) return;\nconst v = snap[k];\nif (L[k]'),
+    ('rsPlan(snap) {', 'rsForm(k) { return k === \'dcSub\' || k === \'mfParts\' || k === \'ncActions\'; }\nrsPlan(snap) {'),
+    ('const o = opts || {}; const keys = {};', 'const o = opts || {}; const keys = {}; list = list.filter((d) => !d || !this.rsForm(d.k));'),
+    # The first value of a setting, saved by two people at the same moment.
+    ('(this.rsSent[id] !== undefined || d.t === \'R\')) dirty[id] = d; });', '(this.rsSent[id] !== undefined || d.t === \'R\' || (d.t === \'V\' && (!this.rsDocs[id] || this.rsDocs[id].del)))) dirty[id] = d; });'),
+    ('cpSites: cpSitesRaw.map(', 'cpSites: (this.cpMax = cpSitesRaw.map((x) => x.total), cpSitesRaw).map('),
+    # The signatures of a gate and its deliverables are saved together, so that a change to one of them is seen.
+    ('const res = await this.rsB.put(out, by);', '[\'pdDone\', \'pdSign\'].forEach((k, i) => { const id = \'V~\' + k; const o = \'V~\' + [\'pdSign\', \'pdDone\'][i]; const d = this.rsDocs[id]; if (d && !d.del && out.some((x) => x.id === o) && !out.some((x) => x.id === id)) out.push({ id, k, t: \'V\', r: null, j: d.j, n: 0, del: false, v: d.v }); }); const res = await this.rsB.put(out, by);'),
+    ('const res = await this.rsB.put(out, by);', 'this.rsWay = {}; out.forEach((d) => { if (d.t === \'R\' || d.t === \'V\') this.rsWay[d.id] = d.j; }); const res = await this.rsB.put(out, by);'),
     ("docs: gr.map((d) => ({ id: d.id,", "together: true, docs: gr.map((d) => ({ id: d.id,"),
     ("if (audit) this.auditLive = audit;\nif (Object.keys(patch).length)", "Object.assign(patch, rest.set);\nif (linked.next) patch.dvNext = linked.next;\nif (audit) this.auditLive = audit;\nif (Object.keys(patch).length)"),
     ('else if (audit) this.stOrig({ stTick: (this.state.stTick || 0) + 1 });\nreturn Object.keys(patch).length',

@@ -92,12 +92,18 @@ rsMixRest(list, dirty, refused) {
   const ids = Object.keys(dirty).filter((id) => (dirty[id].t === 'R' || dirty[id].t === 'V') && refused.indexOf(id) < 0);
   const old = (id) => { const d = got[id] || this.rsDocs[id]; return d && !d.del ? d : null; };
   const fresh = (id) => dirty[id].t === 'R' && sent[id] === undefined; const taken = ids.filter((id) => fresh(id) && old(id) && old(id).j !== dirty[id].j);
-  if (!taken.length && !ids.some((id) => got[id])) return res;
+  const gate = ['V~pdDone', 'V~pdSign']; const both = gate.some((id) => got[id]) && gate.some((id) => dirty[id]);
+  if (!taken.length && !ids.some((id) => got[id]) && !both) return res;
   const mine = {}; ids.forEach((id) => { mine[id] = dirty[id].j; });
+  // a counter or setting goes up to at least n, also when mine was saved before
+  const bump = (at, n) => {
+    const c = at[0]; if (!mine[c]) { const d = old(c); if (!d) return; mine[c] = d.j; dirty[c] = { id: c, k: c.slice(2), t: 'V', j: d.j }; ids.push(c); if (/(Next[A-Z]?|Num)$/.test(c) && c !== 'V~supNum') counters.push(c); }
+    const up = (v, i) => (i === at.length ? Math.max(+v || 0, n) : Object.assign({}, v, { [at[i]]: up((v || {})[at[i]], i + 1) })); mine[c] = J(up(JSON.parse(mine[c]), 1));
+  };
   const own = (id) => OWN.indexOf(dirty[id].k) >= 0 || (dirty[id].k === 'lfRecs' && ['cln', 'use', 'nvpc'].indexOf(JSON.parse(mine[id]).kind) >= 0);
   const name = (id) => { const r = JSON.parse(mine[id]); const c = (this.sbCatalog ? this.sbCatalog()[dirty[id].k] : null) || []; return dirty[id].t === 'V' ? 'A list or setting in ' + (c[1] || dirty[id].k) : String(r.id || r.num || r.name || r.batch || r.code || r.line || r.key || r.eq || dirty[id].r); };
   // counters: the higher one. A number that both of us took goes to the saved record, and mine takes the next one.
-  const counters = Object.keys(dirty).filter((id) => /^V~[A-Za-z]*(Next|Num)$/.test(id) && mine[id] && /^[-\d]+$|^\{("[^"]*":|[-\d{},])*\}$/.test(mine[id]));
+  const counters = Object.keys(dirty).filter((id) => /^V~[A-Za-z]*(Next[A-Z]?|Num)$/.test(id) && mine[id] && /^[-\d]+$|^\{("[^"]*":|[-\d{},])*\}$/.test(mine[id]));
   const higher = (m, t) => (typeof m === 'number' && typeof t === 'number' ? Math.max(m, t) : (m && t && typeof m === 'object' && typeof t === 'object' && !Array.isArray(m) ? Object.keys(Object.assign({}, t, m)).reduce((o, k) => { o[k] = m[k] === undefined ? t[k] : (t[k] === undefined ? m[k] : higher(m[k], t[k])); return o; }, {}) : t));
   const lost = {}; const why = {};
   taken.forEach((id) => {
@@ -116,16 +122,38 @@ rsMixRest(list, dirty, refused) {
     };
     Object.keys(mine).forEach((x) => { if (!mine[x] || mine[x].indexOf(r.id) < 0 || (x !== id && taken.indexOf(x) >= 0 && x.indexOf(pre) === 0)) return; mine[x] = J(ren(JSON.parse(mine[x]), x !== id && sent[x] !== undefined ? JSON.parse(sent[x]) : undefined)); });
     // the counter of these records goes past the new number, also when it was saved before (a number lost twice in a row)
-    Object.values(own1[k] || {}).forEach((at) => {
-      const c = at[0]; if (!mine[c]) { const d = old(c); if (!d) return; mine[c] = d.j; dirty[c] = { id: c, k: c.slice(2), t: 'V', j: d.j }; ids.push(c); counters.push(c); }
-      const up = (v, i) => (i === at.length ? Math.max(+v || 0, n + 1) : Object.assign({}, v, { [at[i]]: up((v || {})[at[i]], i + 1) })); mine[c] = J(up(JSON.parse(mine[c]), 1));
-    });
+    Object.values(own1[k] || {}).forEach((at) => bump(at, n + 1));
     const nid = pre + this.rsEnc(to); mine[nid] = mine[id]; mine[id] = null; dirty[nid] = Object.assign({}, dirty[id], { id: nid, r: to, j: mine[nid] }); ids.push(nid); res.docs[id] = null; res.docs[nid] = mine[nid];
     res.notes.push('Your new record is ' + to + ', because someone else created ' + r.id + ' at the same moment.');
   });
+  // a new material or vendor also has a code of its own, and a material an item code
+  ids.filter((id) => mine[id] && !lost[id] && /^(supMat|supVen)$/.test(dirty[id].k) && fresh(id)).forEach((id) => {
+    const k = dirty[id].k; const pre = 'R~' + k + '~'; const v = JSON.parse(mine[id]); const others = Object.keys(Object.assign({}, this.rsDocs, got)).filter((x) => x.indexOf(pre) === 0 && x !== id).map((x) => JSON.parse((got[x] || this.rsDocs[x]).j)).concat(Object.keys(mine).filter((x) => x !== id && x.indexOf(pre) === 0 && mine[x]).map((x) => JSON.parse(mine[x])));
+    let t = mine[id]; const said = []; ['code', 'item'].forEach((f) => { let c = String(v[f] || ''); while (c && others.some((x) => String(x[f]) === c)) c = c.replace(/\d+$/, (q) => String(+q + 1).padStart(q.length, '0')); if (c && c !== String(v[f])) { t = t.split(v[f]).join(c); said.push((f === 'code' ? 'the code ' : 'the item code ') + c); } });
+    if (!said.length) return; mine[id] = t; res.docs[id] = t; const E = v.code && (k === 'supMat' ? ['V~supNum', 'mat', v.type, 'next'] : ['V~supNum', 'ven', v.cat, 'next']); if (E) bump(E, +/\d+$/.exec(JSON.parse(t).code)[0] + 1);
+    res.notes.push(v.id + ' has ' + said.join(' and ') + ', because someone else took the one before at the same moment.');
+  });
+  // a list or setting: item by item. Only an item that both changed stays as it was saved, and the person is told which.
+  const parts = {}; const soft = {};
+  ids.filter((id) => mine[id] && dirty[id].t === 'V' && got[id] && counters.indexOf(id) < 0).forEach((id) => {
+    const c = { k: dirty[id].k, lost: [], notes: res.notes, bump }; soft[id] = this.rsMixSoft(sent[id] === undefined ? undefined : JSON.parse(sent[id]), JSON.parse(mine[id]), JSON.parse(got[id].j), [], c);
+    if (c.lost.length && QUIET.indexOf(c.k) < 0) parts[id] = c.lost;
+  });
+  // a gate is signed for the deliverables that the person saw
+  const PD = ['V~pdDone', 'V~pdSign']; if (PD.every((id) => mine[id] || old(id)) && PD.some((id) => mine[id])) {
+    const V = (o) => PD.map((id) => JSON.parse(o(id) || '{}')); const B = V((id) => sent[id]); const M = V((id) => mine[id] || sent[id]); const T = V((id) => old(id).j); const at = (x) => x.split('.');
+    const progs = Object.keys(Object.assign({}, ...B, ...M, ...T)).map((x) => at(x)[0]).filter((x, i, a) => a.indexOf(x) === i);
+    const signed = (x, p) => Object.keys(x[1]).filter((g) => at(g)[0] === p && ['mfg', 'qa'].some((w) => x[1][g][w] && !same(x[1][g][w], (B[1][g] || {})[w]))).map((g) => +at(g)[1]);
+    const undone = (x, p) => Object.keys(Object.assign({}, B[0], x[0])).filter((i) => at(i)[0] === p && !!x[0][i] !== !!B[0][i]).map((i) => +at(i)[1]).concat(Object.keys(B[1]).filter((g) => at(g)[0] === p && !x[1][g]).map((g) => +at(g)[1]));
+    const hit = progs.filter((p) => signed(M, p).some((g) => undone(T, p).some((i) => i <= g)) || signed(T, p).some((g) => undone(M, p).some((i) => i <= g)));
+    if (hit.length) { PD.forEach((id, n) => { if (!mine[id]) return; const x = soft[id] || M[n]; const o = {}; Object.keys(x).filter((q) => hit.indexOf(at(q)[0]) < 0).forEach((q) => { o[q] = x[q]; }); Object.keys(T[n]).filter((q) => hit.indexOf(at(q)[0]) >= 0).forEach((q) => { o[q] = T[n][q]; }); soft[id] = o; delete parts[id]; }); parts['V~pdSign'] = ['the gates of this program']; }
+  }
+  // a job description that is not given to the person: neither are its new training records
+  const jd = parts['V~jdAssign']; if (jd) ids.filter((id) => dirty[id].k === 'trRecs' && mine[id] && fresh(id)).forEach((id) => { const v = JSON.parse(mine[id]); if (jd.indexOf(v.person) >= 0 && J(v).indexOf('JD assignment') >= 0) lost[id] = 1; });
   const live = ids.filter((id) => mine[id]); const out = {};
   live.forEach((id) => {
-    if (own(id) || !got[id] || lost[id]) return; if (sent[id] === undefined) { if (dirty[id].t === 'V' || got[id].j !== mine[id]) lost[id] = 1; return; }
+    if (soft[id] !== undefined) { out[id] = soft[id]; return; }
+    if (own(id) || !got[id] || lost[id]) return; if (sent[id] === undefined) { if (got[id].j !== mine[id]) lost[id] = 1; return; }
     const m = JSON.parse(mine[id]); const t = JSON.parse(got[id].j); const b = JSON.parse(sent[id]);
     if (counters.indexOf(id) >= 0) { out[id] = higher(m, t); return; }
     const x = this.rsMixVal(b, m, t, true); if (x === undefined || !this.rsStock(x, dirty[id].k, got)) lost[id] = 1; else out[id] = x;
@@ -148,6 +176,7 @@ rsMixRest(list, dirty, refused) {
     if (mine[id] !== dirty[id].j) { if (own(id)) dirty[id] = Object.assign({}, dirty[id], { j: mine[id] }); res.docs[id] = mine[id]; if (V) res.set[dirty[id].k] = JSON.parse(mine[id]); if (own(id) && got[id]) delete res.docs[id]; }
   });
   const told = direct.filter((id) => QUIET.indexOf(dirty[id].k) < 0); const also = Object.keys(why).map(name);
+  Object.keys(parts).forEach((id) => { const n = parts[id].filter((x, i, a) => a.indexOf(x) === i); res.notes.push('Someone else changed the same item at the same moment: ' + n.join(', ') + ' (' + this.rsListName(dirty[id] ? dirty[id].k : id.slice(2)) + '). Theirs is kept, and your change to ' + (n.length > 1 ? 'these items' : 'it') + ' is not saved. Look at it, and repeat yours if it is still needed.'); });
   if (told.length) res.notes.push(told.map(name).join(', ') + (told.length > 1 ? ' were' : ' was') + ' changed by someone else at the same moment, so your change is not saved' + (also.length ? ', and neither is what belongs to it (' + also.join(', ') + ')' : '') + '. Look at the change, and repeat yours if it is still needed.');
   return res;
 },
@@ -182,12 +211,71 @@ rsMixVal(b, m, t, top) {
   });
   return bad ? NO : out;
 },
+rsListName(k) {
+  return { pdDone: 'development gates', pdSign: 'development gates', ctEnr: 'enrolled subjects', cpTrained: 'trained people at the trial sites', cpEth: 'ethics approvals', cpAct: 'protocol activation at the sites', nmScheme: 'numbering rules', msMasters: 'company masters', dmsLinks: 'document links', dmsNum: 'format numbering',
+    jdAssign: 'job descriptions given to people', csCh: 'control sample storage', cbProt: 'cell bank protocols', lbRec: 'logbook formats', mfQual: 'aseptic qualifications', supNum: 'supplier and material codes', schHist: 'trend points', uaLock: 'locked accounts', alLock: 'locked accounts', agTools: 'AI tools', agCfg: 'AI settings', erCfg: 'numbering of electronic records', nmPrefix: 'number prefix', mdNum: 'employee numbering', bpNum: 'batch numbering' }[k] || k;
+},
+// The items of a list or setting. What cannot go together is named in c.lost, and only there the saved one stays.
+rsMixSoft(b, m, t, at, c) {
+  const J = JSON.stringify; const same = (x, y) => J(x) === J(y); const plain = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  const lose = () => { const g = /^pd(Done|Sign)$/.test(c.k) && /^\w+\.(\d+)/.exec(at[0] || ''); if (g) { c.lost.push('gate ' + (+g[1] + 1)); return t; } const n = at.filter((x) => typeof x === 'string' && x !== 'next').slice(-1)[0] || (at.length && { cpEth: 1, cpAct: 1, cpTrained: 1, ctEnr: 1 }[c.k] ? 'site ' + (at[at.length - 1] + 1) : ''); c.lost.push(n || 'the list'); return t; };
+  // a number of people, vials or attempts: both count
+  if (['ctEnr', 'cpTrained', 'uaFail', 'alFail'].indexOf(c.k) >= 0 && typeof m === 'number' && typeof t === 'number') {
+    const b0 = +b || 0; if (m <= b0 || t <= b0) return same(m, b) ? t : (same(t, b) ? m : Math.min(m, t)); const v = t + m - b0;
+    const max = c.k === 'cpTrained' ? (this.cpMax || [])[at[at.length - 1]] : undefined; if (max !== undefined && v > max) return lose();
+    if (c.k === 'ctEnr') c.notes.push('Someone else enrolled a subject at the same site at the same moment. Both are counted: ' + v + ' at this site now.'); return v;
+  }
+  const counts = ['ctEnr', 'cpTrained', 'uaFail', 'alFail'].indexOf(c.k) >= 0;
+  if (same(m, b) || (same(m, t) && !counts)) return t; if (same(t, b)) return m;
+  if (c.k === 'uiPref' && at.length) return m; if ((c.k === 'uaLock' || c.k === 'alLock') && at.length) return t;
+  if (c.k === 'vlRecent' && Array.isArray(m) && Array.isArray(t)) return m.concat(t.filter((x) => m.indexOf(x) < 0)).slice(0, 10);
+  if (c.k === 'mfQual' && at.length && Date.parse(m) && Date.parse(t)) return Date.parse(m) > Date.parse(t) ? m : t;
+  if (c.k === 'supNum' && at[at.length - 1] === 'next' && typeof m === 'number' && typeof t === 'number') return Math.max(m, t);
+  const all = [b, m, t].filter((v) => v !== undefined); const FIELD = /^(active|on|next|l|vals|mat|ven|n|c|v|code|exc|cap|closed|mfg|qa|ver|fid|by|when|cols|sched)$/;
+  if (all.every(plain)) {
+    if (all.some((v) => v.status !== undefined || v.hist !== undefined || v.sigs !== undefined || ((v.when !== undefined || v.who !== undefined) && c.k !== 'agTools'))) { const x = b === undefined ? undefined : this.rsMixVal(b, m, t); return x === undefined ? lose() : x; }
+    const o = {}; const B = b || {};
+    Object.keys(Object.assign({}, t, m)).forEach((k) => {
+      if (same(m[k], B[k])) { if (k in t) o[k] = t[k]; return; } if (same(t[k], B[k])) { if (k in m) o[k] = m[k]; return; }
+      const q = k === 'next' ? at.concat(k) : (at.length && (FIELD.test(k) || typeof t[k] !== 'object') ? at : at.concat(k)); // named by the item, not by its field
+      if (!(k in m) || !(k in t)) { if (!(k in m) && !(k in t)) return; this.rsMixSoft(undefined, [], {}, q, { k: c.k, lost: c.lost }); if (k in t) o[k] = t[k]; return; }
+      o[k] = this.rsMixSoft(B[k], m[k], t[k], q, c);
+    });
+    return o;
+  }
+  if (Array.isArray(m) && Array.isArray(t) && (b === undefined || Array.isArray(b))) {
+    const B = b || []; const by = this.rsKeyOf(B, m, t);
+    if (by) {
+      const f = (x) => by.map((k) => x[k]).join('|'); const map = (x) => new Map(x.map((y) => [f(y), y])); const Bm = map(B); const M = map(m); const T = map(t); const out = []; const drop = {}; const name = (x) => String(x.v || x.name || x.id && x.id + (x.ver ? ' v' + x.ver : '') || x.n || x.label || f(x));
+      const lost = (x) => c.lost.push(name(x)); const moved = (x) => { const g = (y) => y.map(f).filter((k) => Bm.has(k) && M.has(k) && T.has(k)).join('\n'); return g(x) !== g(B); };
+      // an item with a new name takes the place of the one before it
+      const renamed = (X, x) => { const o = {}; if (x.length >= B.length) B.forEach((z, i) => { if (!X.has(f(z)) && x[i] && !Bm.has(f(x[i]))) o[f(z)] = f(x[i]); }); return o; }; const rm = renamed(M, m); const rt = renamed(T, t);
+      Bm.forEach((z, k) => { if (M.has(k) || (T.has(k) && J(T.get(k)) === J(z))) return; if (T.has(k) || (rm[k] !== undefined && rm[k] !== rt[k])) { lost(z); if (rm[k] !== undefined) drop[rm[k]] = 1; } });
+      T.forEach((y, k) => {
+        const x = M.get(k); const z = Bm.get(k); if (x === undefined) { if (z === undefined || J(y) !== J(z)) out.push(y); return; } if (z !== undefined) { out.push(this.rsMixSoft(z, x, y, at.concat(name(z)), c)); return; }
+        out.push(y); if (J(x) === J(y)) return; const N = { lbRec: ['V~lbNext', 'rec'], cbProt: ['V~cbNext', 'prot'] }[c.k]; const w = /^(.*?([A-Z]+)-)(\d+)$/.exec(x.id || ''); if (!N || !w || x.ver !== '1.0') { lost(x); return; }
+        let n = +w[3]; let to; do { n += 1; to = w[1] + String(n).padStart(w[3].length, '0'); } while (m.concat(t, out).some((q) => q.id === to));
+        out.push(JSON.parse(J(x).split(x.id).join(to))); c.bump(N.concat(w[2]), n + 1); c.notes.push('Your new record is ' + to + ', because someone else created ' + x.id + ' at the same moment.');
+      });
+      M.forEach((x, k) => { if (T.has(k) || drop[k]) return; const z = Bm.get(k); if (z === undefined) out.push(x); else if (J(x) !== J(z)) lost(x); });
+      if (moved(m) && !moved(t)) { const pos = new Map(m.map((x, i) => [f(x), i])); const known = out.filter((x) => pos.has(f(x))).sort((x, y) => pos.get(f(x)) - pos.get(f(y))); return known.concat(out.filter((x) => !pos.has(f(x)))); }
+      if (moved(m)) c.lost.push('the order' + (at.length ? ' in ' + at[at.length - 1] : '')); return out;
+    }
+    if (m.length === t.length && (b === undefined || b.length === m.length) && !(c.k === 'vlFav')) return m.map((x, i) => this.rsMixSoft(B[i], x, t[i], at.concat(i), c));
+    const x = this.rsMixList(B, m, t); if (x !== undefined) return x;
+  }
+  return lose();
+},
+rsKeyOf(b, m, t) {
+  const all = b.concat(m, t); if (!all.length || !all.every((v) => !!v && typeof v === 'object' && !Array.isArray(v))) return null; const ok = (v) => (typeof v === 'string' && v !== '') || typeof v === 'number';
+  return [['id'], ['id', 'ver'], ['key'], ['code'], ['no'], ['c'], ['n'], ['k'], ['login'], ['v'], ['v', 'parent'], ['name'], ['person']].find((K) => all.every((x) => ok(x[K[0]])) && [b, m, t].every((x) => new Set(x.map((y) => K.map((k) => y[k]).join('|'))).size === x.length)) || null;
+},
 rsMixList(b, m, t) {
   const J = JSON.stringify; const L = [b, m, t]; const plain = (v) => !!v && typeof v === 'object' && !Array.isArray(v); const all = b.concat(m, t); const NO = undefined;
   const grew = (x) => x.length >= b.length && J(x.slice(0, b.length)) === J(b); const uniq = (f) => L.every((x) => new Set(x.map(f)).size === x.length);
   if (all.every(plain)) {
     const ok = (v) => (typeof v === 'string' && v !== '') || typeof v === 'number';
-    const by = [['id'], ['id', 'ver'], ['num', 'ver'], ['key'], ['code'], ['no'], ['n'], ['k'], ['login'], ['v'], ['v', 'parent'], ['name'], ['batch'], ['person']].find((K) => all.every((x) => ok(x[K[0]])) && uniq((x) => K.map((k) => x[k]).join('|')));
+    const by = [['id'], ['id', 'ver'], ['num', 'ver'], ['key'], ['code'], ['no'], ['c'], ['n'], ['k'], ['login'], ['v'], ['v', 'parent'], ['name'], ['batch'], ['person']].find((K) => all.every((x) => ok(x[K[0]])) && uniq((x) => K.map((k) => x[k]).join('|')));
     if (by) {
       const f = (x) => by.map((k) => x[k]).join('|'); const map = (x) => new Map(x.map((y) => [f(y), y])); const B = map(b); const M = map(m); const T = map(t); const out = []; let bad = false;
       const order = (x) => x.map(f).filter((k) => B.has(k) && M.has(k) && T.has(k)).join('\n'); const mo = order(m) !== order(b); const to = order(t) !== order(b); if (mo && order(m) !== order(t)) return NO; if (to && order(m) !== order(b) && order(m) !== order(t)) return NO;
