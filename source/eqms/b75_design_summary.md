@@ -69,6 +69,8 @@ eQMS stores every record as its own row with a version, the user and time of the
   - Excel: protected sheets, with filter and sort on Unusual entries and Entries
 - **SQL:**
   - collections `awFlg` (audit_trail_flag_dispositions) and `awRules` (audit_trail_rules)
+  - a disposition keeps the person who acted as `actor` and the signer as `by`; the PHP record store reads `who` and `by` as the person who signed, so `who` is not used
+  - the delivered rule set names no person (`by` is "eQMS (delivered rule set)") until a QA approver changes a rule
   - app table `audit_trail_flags`, computed by the rules
   - reports aud2 and aud3
 
@@ -95,6 +97,11 @@ eQMS stores every record as its own row with a version, the user and time of the
   - reports tp1 and tp2
 - **Flowcharts:** Document_template_flowchart.docx (editable Word shapes), a Whiteboard, and the procedure doc.
 - **Tests:** pw_b75 110/110; regression all pass except the known b46 62/5; api_test 60/60; 35 UAT cases (1,353 in total); data dictionary 100 views, 1,902 columns.
+
+## Source code in GitHub (29 December 2026)
+- The source is in `Anveshyty/Digital_QMS` under `source/`: the design canvas file and full build of b75, the patches of every build from b54, packing, Playwright tests, generators, the Node.js server with its SQL scripts, and the SQL Server Express kit. `.htaccess` refuses requests under `source/`.
+- The website (sqlcloudly.com, PHP record store on MySQL) is rebuilt to b75 with `tools/build_site.py`, on the branch `eqms-b75-source`, pull request #2; it goes live when the pull request is merged.
+- `server/test/b75_test.py` checks the b75 records on the PHP record store (22 checks on MariaDB); `server/test/api_test.py` still passes.
 
 ## One Windows PC with SQL Server 2025 Express (28 December 2026)
 `eQMS-SQLExpress-Kit.zip` installs eQMS on one Windows PC with the live database on the local disk and backups copied to Google Drive. Guide: [eQMS on SQL Server Express: installation and backup guide](https://claude.ai/artifact/9Wf2ghhc6TF5Z7FjX5bVw1).
