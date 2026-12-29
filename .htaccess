@@ -11,6 +11,8 @@ RewriteRule ^mcp/?$ mcp.php [L]
 # The record store. PHP does not always receive the Authorization header, so it is passed on by name.
 RewriteRule ^api/ api.php [L,E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 RewriteRule ^server/ - [F]
+# The source code of the app (build, tests, server and kit) is kept in the repository, not served.
+RewriteRule ^source/ - [F]
 </IfModule>
 
 <IfModule mod_headers.c>

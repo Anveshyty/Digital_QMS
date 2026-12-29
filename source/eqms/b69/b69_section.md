@@ -1,0 +1,48 @@
+## Action items at every stage and effectiveness verification after closure (from 23 December 2026, build b69)
+**Change control**
+- **Action items at every stage.** An action item can be added at every open stage, and also after closure while the effectiveness verification is open.
+  - At change owner review only the change owner adds items. At every later stage the change owner or a QA approver adds them.
+  - Items added before the plan is approved (change owner review, initial QA review) are approved with the plan, as before.
+- **Approval of items added after the plan.** An item added after the plan was approved is *proposed* (flags `prop`, `ph`, `pBy`, `pOn`, and `post` when added after closure). The proposal is signed Authored and submitted.
+  - A QA approver approves it with "Approved for use", or rejects it with "Reviewed and returned" (`ap` or `rej` on the item). The approver cannot be the proposer, the initiator or the change owner. Only the proposer is barred from rejecting.
+  - A proposed item cannot be recorded as done.
+  - An item approved at the post-implementation review or at QA closure takes the change back to implementation.
+  - Rejected items no longer count: when the last open item is rejected in implementation, the change moves on to the post-implementation review.
+- **Interlocks.**
+  - The post-implementation review cannot be signed Effective while an item is open or waiting for approval.
+  - QA closure is refused while an item is open or waiting for approval.
+  - Rejected items are skipped in the linked-record checks.
+- **Effectiveness verification after closure (`ev` on the change).** At QA closure the QA approver chooses Required or Not required.
+  - **Not required:** allowed for minor changes only, with a justification of at least 20 characters.
+  - **Required:** the QA approver sets a due date within 24 months and a verifier, who cannot be the person closing. The criterion is the one from the impact assessment.
+  - **Recording:** after closure the verifier records the result on or after the due date (Performed and recorded), with evidence of at least 20 characters. "Not effective" needs an existing CAPA, or a change control other than this one, as follow-up.
+  - **Approval:** a QA approver who is not the verifier, the initiator or the change owner approves it (Approved for use) or returns it (Reviewed and returned). The final status is "Verified effective" or "Verified not effective, follow-up …".
+  - Open post-closure items block both the recording and the approval. After approval no more items can be added.
+  - Changes closed before 23 December 2026 show "Not planned". The example change CC-2026-0139 has a verification due 14 Jan 2027.
+- **Dashboard and reports.**
+  - New tiles: Actions waiting for approval, and Effectiveness verifications due.
+  - Needs attention lists items waiting for approval, overdue verifications, and verifications waiting for QA.
+  - The register (cc1) has an "Effectiveness verification after closure" column. The action items report (cc2) has "Added" and "Approved" columns.
+
+**Other modules: one shared panel (`axVals`, collections `axAct` and `axEff`)**
+- **Where it appears.** "Action items of <record>" appears in Deviations, Investigations, CAPA, OOS, OOT and OOL, Laboratory investigations, Complaints and Recalls. Each item is numbered ACT-yyyy-nnnn and runs Proposed → Approved → Done → Verified, or Rejected.
+  - **Propose:** anyone internal with Raise, Execute, Review or QA approver permission, signed Authored and submitted.
+  - **Approve or reject:** a QA approver who did not propose the item. The item's owner cannot approve it either.
+  - **Done:** only the owner, with evidence of at least 10 characters and an optional linked record (Performed and recorded).
+  - **Verify:** a QA approver who is not the owner ("Verified, data is accurate and complete"). A QA approver can also return a done item to its owner.
+- **Closure interlock (`axOpenMsg`).** Items that are proposed, approved or done but not verified block the closing step of the host module:
+  - Deviations: Verify and close
+  - Investigations: Approve as QA
+  - CAPA: Record effective and close
+  - OOS: QA final decision
+  - OOT and OOL, and Laboratory investigations: Close
+  - Complaints: Close
+  - Recalls: added to the list of closure gaps
+- **Effectiveness verification after closure (EFV-yyyy-nnnn).** Available in Deviations, Investigations, OOS, OOT and OOL, Laboratory investigations and Complaints. CAPA keeps its own effectiveness check stage, and recalls keep their consignee checks.
+  - A QA approver plans the verification (criterion of at least 15 characters, due date within 24 months, a verifier who is not the planner) or records that none is needed (justification of at least 20 characters).
+  - The verifier records the result on or after the due date. "Not effective" needs an existing CAPA, change control, deviation or investigation as follow-up.
+  - A QA approver who is not the verifier approves or returns it. Open items block recording, approval and "not needed".
+- **Signatures.** Every step signs at the step with the meaning bound to it. The module message carries the manifestation, and the signature is written to the signature log, signed once (`es2nd` bypass of the legacy message check).
+- **Reports:** "Action items in all modules" (ax1) and "Effectiveness verifications after closure" (ax2), in the Quality events group.
+- **SQL:** 95 views, with the new `action_items` and `effectiveness_verifications`. `change_controls` gains the effectiveness_* columns.
+- **Tests and UAT:** pw_b69 (84 checks); UAT has 25 new cases (1,241 in total).
