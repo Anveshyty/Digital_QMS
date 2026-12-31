@@ -137,7 +137,8 @@ def main():
         if not style or not match:
             sys.exit(sys.argv[1] + ' is not a single-file eQMS export; nothing was changed.')
         parts = {**style.groupdict(), **match.groupdict()}
-        for old, new in PATCHES:
+        # From build b80 the app carries these changes itself (b80/apply_b80.py): then they are not applied again.
+        for old, new in ([] if 'rsMixLinked(' in parts['APP'] and 'svSsoCheck()' in parts['APP'] else PATCHES):
             if parts['APP'].count(old) != 1:
                 sys.exit('This app version needs its patches reviewed; nothing was changed. Not found once: ' + old)
             parts['APP'] = parts['APP'].replace(old, new)
