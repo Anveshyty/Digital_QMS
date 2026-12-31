@@ -1,4 +1,4 @@
-eQMS on SQL Server Express - installation kit (build b75, 29 December 2026)
+eQMS on SQL Server Express - installation kit (build b81, 31 December 2026)
 ===========================================================================
 
 What it sets up on this Windows PC
