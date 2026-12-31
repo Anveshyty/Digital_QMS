@@ -2,12 +2,17 @@
 // eQMS server: serves the app and the REST API over the record store.
 //   EQMS_DB=mssql  -> Microsoft SQL Server (production). Settings: MSSQL_SERVER, MSSQL_PORT, MSSQL_DATABASE, MSSQL_USER, MSSQL_PASSWORD, MSSQL_ENCRYPT, MSSQL_TRUST_CERT
 //   EQMS_DB=sqlite -> SQLite file for evaluation (EQMS_SQLITE_FILE, default ./data/eqms.sqlite)
-// Always set EQMS_SECRET (a long random value) so sessions survive a restart, and put HTTPS in front (IIS, nginx).
+// Sessions are kept in the database (b80). With Microsoft sign-in, set EQMS_SECRET (a long random value). Put HTTPS in front (IIS, nginx, Hostinger).
 const fs = require('fs');
 const path = require('path');
 const express = require('express');
 const auth = require('./auth');
 const vis = require('./visibility');
+const oidc = require('./oidc');
+const { save, checkDoc, hidePasswords } = require('./policy/save');
+const common = require('./store/common');
+const site = require('./site');
+const { importMysql } = require('./import_mysql');
 
 function makeStore() {
   const kind = (process.env.EQMS_DB || 'sqlite').toLowerCase();
@@ -43,54 +48,78 @@ function mailer() {
 function app(store) {
   const a = express(); const mail = mailer();
   a.disable('x-powered-by');
-  a.use((req, res, next) => { res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' }); next(); });
+  a.set('trust proxy', process.env.EQMS_TRUST_PROXY === 'true');
+  a.use((req, res, next) => { res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store', 'Strict-Transport-Security': 'max-age=31536000' }); next(); });
   const jsonStd = express.json({ limit: '25mb' }); const jsonBig = express.json({ limit: '32mb' });
   a.use((req, res, next) => (req.path === '/api/convert' ? jsonBig : jsonStd)(req, res, next));
-  const ip = (req) => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  a.use((err, req, res, next) => { res.status(err.status === 413 ? 413 : 400).json({ error: err.status === 413 ? 'The request is too large.' : 'The request is not valid JSON.' }); });
+  const ip = auth.ipOf;
+  // nobody knows the superadmin password: the owner of the server puts eqms-reset-superadmin.txt in the private folder; the next request uses it
+  let resetting = Promise.resolve();
+  a.use('/api', (req, res, next) => {
+    if (!fs.existsSync(path.join(auth.privateDir(), 'eqms-reset-superadmin.txt'))) { next(); return; }
+    resetting = resetting.then(() => auth.resetSuperadmin(store)).catch((e) => { console.error('[eqms] ' + e.message); });
+    resetting.then(() => next());
+  });
   const html = () => {
     const f = process.env.EQMS_APP_FILE || path.join(__dirname, '..', 'public', 'eqms.html');
     const s = fs.readFileSync(f, 'utf8');
-    return s.replace('<title>eQMS</title>', "<title>eQMS</title><script>window.EQMS_API='/api';</script>");
+    return s.replace('<title>eQMS</title>', "<title>eQMS</title><script>window.EQMS_API='/api';window.EQMS_SSO=" + (oidc.on() ? 'true' : 'false') + ';</script>');
   };
-  a.get('/', (req, res) => { res.type('html').send(html()); });
-  a.get('/api/health', async (req, res) => { try { res.json({ ok: true, store: store.name, rows: await store.count(), mail: !!mail, convert: !!process.env.EQMS_SOFFICE, time: new Date().toISOString() }); } catch (e) { res.status(503).json({ ok: false, error: String(e.message || e) }); } });
-  a.post('/api/session', async (req, res) => { try { const r = await auth.signIn(store, (req.body || {}).login, (req.body || {}).password, ip(req)); res.status(r.status).json(r.status === 200 ? Object.assign({}, r.body, { mail: !!mail }) : r.body); } catch (e) { res.status(500).json({ error: 'Sign-in failed on the server' }); } });
-  a.delete('/api/session', auth.middleware, async (req, res) => { auth.revoke(req.token); await store.logSession(req.user.login, true, ip(req), 'Signed out'); res.json({ ok: true }); });
-  a.post('/api/mail', auth.middleware, async (req, res) => {
+  // b80: every request that needs a session goes through the session as it is now on the server
+  const user = (fn) => async (req, res) => {
+    try { req.user = await auth.currentUser(store, req); } catch (e) { res.status(e.status || 401).json({ error: String(e.message || e) }); return; }
+    try { await fn(req, res); } catch (e) { if (!res.headersSent) res.status(e.status || 500).json({ error: e.status ? String(e.message) : 'The server could not complete the request.' }); if (!e.status) console.error('[eqms] ' + (e.stack || e)); }
+  };
+  // b80: the computer's clock must agree with the server's, so that the times the app writes are right (EQMS_MAX_SKEW_SECONDS)
+  const clockOk = (req, res) => {
+    const c = Number(req.headers['x-eqms-clock'] || 0); const max = Number(process.env.EQMS_MAX_SKEW_SECONDS || 300);
+    if (!c || !max) return true;
+    const off = Math.round((c - Date.now()) / 1000);
+    if (Math.abs(off) <= max) return true;
+    res.status(422).json({ error: 'The clock of this computer is ' + Math.round(Math.abs(off) / 60) + ' minutes ' + (off > 0 ? 'ahead of' : 'behind') + ' the eQMS server. Ask IT to correct the time, then try again. Nothing was saved.', code: 'clock', serverTime: new Date().toISOString() });
+    return false;
+  };
+  const permsOf = async (u) => { const V = await vis.viewerOf(store, u); return V.perms || {}; };
+  const isSuper = (u) => (u.roles || []).indexOf('superadmin') >= 0;
+  // b81: the public website around the app, when this server replaces the website's Apache and PHP (EQMS_SITE_DIR)
+  const siteDir = site.siteDir();
+  if (siteDir) site.routes(a, siteDir, () => oidc.on());
+  else a.get('/', (req, res) => { res.type('html').send(html()); });
+  a.get('/api/health', async (req, res) => { try { res.json({ ok: true, store: store.name, rows: await store.count(), mail: !!mail, convert: !!process.env.EQMS_SOFFICE, sso: oidc.on(), idleMinutes: Number(process.env.EQMS_IDLE_MINUTES === undefined ? 15 : process.env.EQMS_IDLE_MINUTES), maxSkewSeconds: Number(process.env.EQMS_MAX_SKEW_SECONDS || 300), time: new Date().toISOString(), yourAddress: ip(req), forwardedHops: String(req.headers['x-forwarded-for'] || '').split(',').filter((x) => x.trim()).length }); } catch (e) { res.status(503).json({ ok: false, error: String(e.message || e) }); } });
+  a.post('/api/session', async (req, res) => { try { const r = await auth.signIn(store, req.body || {}, ip(req)); res.json(Object.assign(r, { mail: !!mail })); } catch (e) { res.status(e.status || 500).json({ error: e.status ? e.message : 'Sign-in failed on the server' }); if (!e.status) console.error(e); } });
+  a.delete('/api/session', user(async (req, res) => { await store.sessionDelete(req.user.token); await store.logSession(req.user.login, true, ip(req), 'Signed out', 'out'); res.json({ ok: true }); }));
+  a.post('/api/sign', user(async (req, res) => { if (!clockOk(req, res)) return; res.json(await auth.sign(store, req.user, req.body || {}, ip(req))); }));
+  a.post('/api/password-used', user(async (req, res) => { res.json(await auth.passwordUsed(store, req.user, req.body || {}, ip(req))); }));
+  oidc.routes(a, store);
+  a.post('/api/mail', user(async (req, res) => {
     if (!mail) { res.status(503).json({ error: 'Email is not set up on this server (EQMS_SMTP_HOST).' }); return; }
-    let sa = !!req.user.bootstrap;
-    if (!sa) { const d = await store.getDoc('R~rmUsers~' + auth.enc(req.user.login)); try { sa = !!d && !d.del && (JSON.parse(d.j).roles || []).indexOf('superadmin') >= 0; } catch (e) { sa = false; } }
-    if (!sa) { res.status(403).json({ error: 'Only the super administrator sends sign-in details.' }); return; }
+    if (!isSuper(req.user)) { res.status(403).json({ error: 'Only the super administrator sends sign-in details.' }); return; }
     const b = req.body || {}; const to = String(b.to || '').trim(); const subject = String(b.subject || '').slice(0, 200); const text = String(b.text || '');
     if (!/^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$/.test(to) || !subject || !text || text.length > 5000) { res.status(400).json({ error: 'Give one valid address, a subject and a message of at most 5000 characters.' }); return; }
     try { await mail.sendMail({ from: process.env.EQMS_SMTP_FROM || 'eqms@localhost', to, subject, text }); await store.logMail(req.user.login, to, subject, true, null, ip(req)); res.json({ ok: true }); }
     catch (e) { await store.logMail(req.user.login, to, subject, false, String(e.message || e).slice(0, 400), ip(req)); res.status(502).json({ error: String(e.message || e) }); }
-  });
+  }));
   // password reset request from the sign-in page (no session): the same neutral answer for every login ID
-  const rq = {};
   a.post('/api/reset-request', async (req, res) => {
-    const b = req.body || {}; const login = String(b.login || '').trim().toLowerCase(); const note = String(b.note || '').trim().slice(0, 200);
+    const b = req.body || {}; const login = String(typeof b.login === 'string' ? b.login : '').trim().toLowerCase(); const note = String(typeof b.note === 'string' ? b.note : '').trim().slice(0, 200);
     if (!/^[a-z][a-z0-9._-]{2,19}$/.test(login)) { res.status(400).json({ error: 'Enter your login ID.' }); return; }
-    const who = ip(req); const hr = Date.now() - 3600000; rq[who] = (rq[who] || []).filter((t) => t > hr);
-    if (rq[who].length >= 10) { res.status(429).json({ error: 'Too many requests from this computer. Try again in an hour or contact the super administrator.' }); return; }
-    rq[who].push(Date.now());
+    const who = ip(req);
     try {
-      const t = new Date(); const day = dayOf(t);
-      const reqs = (await store.coll('uaReq')).filter((d) => !d.del).map((d) => { try { return JSON.parse(d.j); } catch (e) { return null; } }).filter(Boolean);
-      if (reqs.filter((r) => r.login === login && String(r.when).indexOf(day) === 0).length >= 3) { res.status(429).json({ error: 'Three requests were already sent today for this login ID. The super administrator has them.' }); return; }
-      const nx = await store.getDoc('V~uaReqNext'); let n = 1; try { n = nx && !nx.del ? Number(JSON.parse(nx.j)) || 1 : 1; } catch (e) { n = 1; }
-      const used = {}; reqs.forEach((r) => { used[r.id] = 1; });
-      const yy = String(t.getFullYear()).slice(2); let id = 'PRR-' + yy + '-' + ('00' + n).slice(-3); while (used[id]) { n += 1; id = 'PRR-' + yy + '-' + ('00' + n).slice(-3); }
-      const u = await store.getDoc('R~rmUsers~' + enc(login)); let name = ''; try { name = u && !u.del ? (JSON.parse(u.j).name || '') : ''; } catch (e) { name = ''; }
-      const when = stamp(t);
-      const rec = JSON.stringify({ id, login, note, when, status: 'Open' });
-      const lg = JSON.stringify({ when, login, name, event: 'Password reset requested on the sign-in page (' + id + ')' + (name ? '' : ', login ID not found'), ok: !!name });
-      const docs = [{ id: 'R~uaReq~' + enc(id), k: 'uaReq', t: 'R', r: id, j: rec, n: 0, base: 0 },
-        { id: 'V~uaReqNext', k: 'uaReqNext', t: 'V', r: null, j: JSON.stringify(n + 1), n: 0, base: nx ? nx.v : 0 },
-        { id: 'L~uaLog~' + rsHash(lg), k: 'uaLog', t: 'L', r: null, j: lg, n: Date.now(), base: 0 }];
-      const o = await store.getDoc('O~uaReq'); if (!o || o.del) docs.push({ id: 'O~uaReq', k: 'uaReq', t: 'O', r: null, j: JSON.stringify(reqs.map((r) => r.id).concat([id])), n: 0, base: o ? o.v : 0 });
-      const r = await store.put(docs, { login: '(sign-in page)', name: 'Sign-in page' }, who);
-      if (r.conflicts.length) { res.status(409).json({ error: 'Another request was saved at the same moment. Send it again.' }); return; }
+      if ((await store.countEvents('client_ip', who, 'reset', 60)) >= 10) { res.status(429).json({ error: 'Too many requests from this computer. Try again in an hour or contact the super administrator.' }); return; }
+      if ((await store.countEvents('user_login', login, 'reset', 1440)) >= 3) { res.status(429).json({ error: 'Three requests were already sent today for this login ID. The super administrator has them.' }); return; }
+      await store.logSession(login, true, who, 'Password reset requested', 'reset');
+      const P = require('./policy/php'); const { doc } = require('./policy/save');
+      const next = await store.findRow('V~uaReqNext'); let n = 1; try { n = Math.max(1, next && !next.deleted ? Number(JSON.parse(next.body)) || 1 : 1); } catch (e) { n = 1; }
+      const yy = String(new Date().getFullYear()).slice(2); let id;
+      do { id = 'PRR-' + yy + '-' + ('00' + n).slice(-3); n++; } while (await store.findRow('R~uaReq~' + id));
+      const u = await store.findRow('R~rmUsers~' + enc(login)); let name = ''; try { name = u && !u.deleted ? String(JSON.parse(u.body).name || '') : ''; } catch (e) { name = ''; }
+      const when = P.dateDMYHM();
+      const entry = JSON.stringify({ when, login, name, event: 'Password reset requested on the sign-in page (' + id + ')' + (name ? '' : ', login ID not found'), ok: name !== '' });
+      const order = await store.findRow('O~uaReq'); let ids = []; try { ids = order && !order.deleted ? JSON.parse(order.body) || [] : []; } catch (e) { ids = []; }
+      const r = await save(store, [doc('R', 'uaReq', id, JSON.stringify({ id, login, note, when, status: 'Open' })), doc('V', 'uaReqNext', null, String(n), next ? Number(next.version) : 0),
+        doc('L', 'uaLog', common.sha256(entry + id).slice(0, 16), entry, 0, Date.now() * 1000), doc('O', 'uaReq', null, JSON.stringify(ids.concat([id])), order ? Number(order.version) : 0)], { login: '(sign-in page)', name: 'Sign-in page' }, who);
+      if (r.conflicts.length && r.conflicts[0].id === 'R~uaReq~' + id) { res.status(409).json({ error: 'Another request was saved at the same moment. Send it again.' }); return; }
       res.json({ ok: true, id });
     } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
   });
@@ -122,7 +151,7 @@ function app(store) {
       if (docs.length) {
         const o = await store.getDoc('O~bpPo'); let order = []; try { order = o && !o.del ? JSON.parse(o.j) : have.map((p) => p.id); } catch (e) { order = have.map((p) => p.id); }
         docs.push({ id: 'O~bpPo', k: 'bpPo', t: 'O', r: null, j: JSON.stringify(order.concat(ids)), n: 0, base: o ? o.v : 0 });
-        const r = await store.put(docs, { login: '(erp)', name: 'ERP interface' }, ip(req));
+        const r = await save(store, docs, { login: '(erp)', name: 'ERP interface' }, ip(req));
         if (r.conflicts.length) { res.status(409).json({ error: 'Another change was saved at the same moment. Send the orders again.' }); return; }
       }
       res.status(created.length ? 201 : 200).json({ created, rejected });
@@ -132,7 +161,7 @@ function app(store) {
   // with the signed-in person's permissions and sends the results back. EQMS_AI_URL points to another gateway if needed.
   const aiq = {};
   const aiLimit = (login, n) => { const hr = Date.now() - 3600000; aiq[login] = (aiq[login] || []).filter((t) => t > hr); if (aiq[login].length >= n) return false; aiq[login].push(Date.now()); return true; };
-  a.post('/api/agent/llm', auth.middleware, async (req, res) => {
+  a.post('/api/agent/llm', user(async (req, res) => {
     const key = process.env.ANTHROPIC_API_KEY || '';
     if (!key) { res.status(503).json({ error: 'The AI brain is not set up on this server (ANTHROPIC_API_KEY). The app uses its built-in planner.' }); return; }
     const b = req.body || {};
@@ -152,7 +181,7 @@ function app(store) {
       if (!r.ok || !j) { res.status(502).json({ error: 'The AI service answered ' + r.status + (j && j.error ? ': ' + (j.error.message || j.error) : '') }); return; }
       res.json({ content: Array.isArray(j.content) ? j.content : [], stop_reason: j.stop_reason || '', model: j.model || body.model, usage: j.usage || null });
     } catch (e) { res.status(502).json({ error: 'The AI service could not be reached: ' + String(e.message || e) }); }
-  });
+  }));
 
   // PDF rendition with LibreOffice (set EQMS_SOFFICE to the soffice program); the app falls back to its in-browser renderer when this is not set up
   let cvBusy = 0; let cvVer = null;
@@ -162,7 +191,7 @@ function app(store) {
     p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { out += d; });
     p.on('error', (e) => { if (!done) { done = true; clearTimeout(t); resolve({ code: -2, out: String(e.message || e) }); } });
     p.on('close', (code) => { if (!done) { done = true; clearTimeout(t); resolve({ code, out }); } }); });
-  a.post('/api/convert', auth.middleware, async (req, res) => {
+  a.post('/api/convert', user(async (req, res) => {
     if (!process.env.EQMS_SOFFICE) { res.status(503).json({ error: 'PDF conversion is not set up on this server (EQMS_SOFFICE). The app converts in the browser.' }); return; }
     const b = req.body || {}; const name = String(b.name || 'file').replace(/[^\w .()\-]/g, '_').slice(0, 120); const ext = (name.split('.').pop() || '').toLowerCase();
     if (cvExt.indexOf(ext) < 0) { res.status(400).json({ error: 'Only Word, Excel, PowerPoint, OpenDocument, RTF, CSV and text files are converted.' }); return; }
@@ -181,9 +210,9 @@ function app(store) {
       res.json({ pdf: pdf.toString('base64'), pages, engine: cvVer, ms: Date.now() - t0 });
     } catch (e) { res.status(500).json({ error: 'The conversion failed: ' + String(e.message || e) }); }
     finally { cvBusy -= 1; try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { } }
-  });
+  }));
   // reminders from the AI assistant: also emailed when the person's account has an email address and mail is set up
-  a.post('/api/agent/notify', auth.middleware, async (req, res) => {
+  a.post('/api/agent/notify', user(async (req, res) => {
     if (!mail) { res.status(503).json({ error: 'Email is not set up on this server (EQMS_SMTP_HOST).' }); return; }
     const b = req.body || {}; const to = String(b.to || '').trim().toLowerCase(); const subject = String(b.subject || '').slice(0, 200); const text = String(b.text || '');
     if (!/^[a-z][a-z0-9._-]{2,19}$/.test(to) || !subject || !text || text.length > 2000) { res.status(400).json({ error: 'Give a login ID, a subject and a message of at most 2000 characters.' }); return; }
@@ -192,28 +221,81 @@ function app(store) {
     if (!/^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$/.test(addr)) { res.status(404).json({ error: 'No email address is recorded for ' + to + '. The reminder stays in eQMS.' }); return; }
     try { await mail.sendMail({ from: process.env.EQMS_SMTP_FROM || 'eqms@localhost', to: addr, subject, text }); await store.logMail(req.user.login, addr, subject, true, null, ip(req)); res.json({ ok: true }); }
     catch (e) { await store.logMail(req.user.login, addr, subject, false, String(e.message || e).slice(0, 400), ip(req)); res.status(502).json({ error: String(e.message || e) }); }
-  });
-  // b74: the document visibility rule is applied here too: viewer-only and external sessions get effective document versions only, and no other person's password hash
-  a.get('/api/docs', auth.middleware, async (req, res) => { try { const since = Number(req.query.since || 0); const all = await store.since(since); const seq = all.length ? all[all.length - 1].seq : Math.max(since, 0); const f = await vis.filterDocs(store, req.user, all); if (f.hidden) res.set('X-EQMS-Hidden', String(f.hidden)); res.json({ seq, docs: f.docs, hidden: f.hidden }); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
-  a.put('/api/docs', auth.middleware, async (req, res) => {
-    const docs = (req.body && Array.isArray(req.body.docs)) ? req.body.docs : null;
-    if (!docs || docs.length > 5000) { res.status(400).json({ error: 'Send between 1 and 5000 documents.' }); return; }
-    for (const d of docs) {
-      if (!d || typeof d.id !== 'string' || !/^[RVLO]~[A-Za-z0-9_]+(~|$)/.test(d.id) || d.id.length > 450 || typeof d.j !== 'string' || ['R', 'V', 'L', 'O'].indexOf(d.t) < 0 || d.id[0] !== d.t) { res.status(400).json({ error: 'A document is not in the eQMS record format: ' + String(d && d.id).slice(0, 80) }); return; }
-      try { JSON.parse(d.j); } catch (e) { res.status(400).json({ error: 'Document ' + d.id + ' is not valid JSON.' }); return; }
+  }));
+  // b74: the document visibility rule is applied here too: viewer-only and external sessions get effective document versions only.
+  // b80: password hashes never leave the server, for anyone.
+  a.get('/api/docs', user(async (req, res) => {
+    const since = Number(req.query.since || 0); const all = await store.since(since); const seq = all.length ? all[all.length - 1].seq : Math.max(since, 0);
+    const f = await vis.filterDocs(store, req.user, all); if (f.hidden) res.set('X-EQMS-Hidden', String(f.hidden));
+    res.json({ seq, docs: f.docs.map((d) => (d.k === 'rmUsers' ? Object.assign({}, d, { j: hidePasswords(d.j) }) : d)), hidden: f.hidden });
+  }));
+  a.put('/api/docs', user(async (req, res) => {
+    const docs0 = (req.body && Array.isArray(req.body.docs)) ? req.body.docs : null;
+    if (!docs0 || !docs0.length || docs0.length > 20000) { res.status(400).json({ error: 'Send between 1 and 20000 documents.' }); return; }
+    let docs; try { docs = docs0.map(checkDoc); } catch (e) { res.status(e.status || 400).json({ error: e.message }); return; }
+    if (!clockOk(req, res)) return;
+    const pw = await vis.planWrite(store, req.user, docs); if (pw.err) { await store.logSession(req.user.login, false, ip(req), 'Write refused: ' + pw.err.slice(0, 300), 'refused'); res.status(403).json({ error: pw.err }); return; }
+    const r = pw.keep.length ? await save(store, pw.keep, req.user, ip(req), !!(req.body && req.body.together)) : { seq: await store.maxSeq(), docs: [], conflicts: [], refused: [], held: [] };
+    res.json({ seq: r.seq, docs: r.docs.concat(pw.echo), conflicts: r.conflicts, refused: r.refused, held: r.held });
+  }));
+  // b80: the server audit trail, written by the server in the same transaction as each change, with the server's time.
+  // Read by QA approvers, administrators and the super administrator; verify recomputes the hash chain.
+  const auditReader = async (u) => isSuper(u) || !!(await permsOf(u)).admin || !!(await permsOf(u)).approveQa;
+  a.get('/api/audit', user(async (req, res) => {
+    if (!(await auditReader(req.user))) { res.status(403).json({ error: 'Only QA approvers and administrators read the server audit trail.' }); return; }
+    const rows = await store.auditRows({ doc: req.query.doc, record: req.query.record, coll: req.query.coll, after: req.query.after, limit: req.query.limit, latest: req.query.latest === '1' });
+    if (req.query.latest === '1') rows.reverse();
+    res.json({ rows: rows.map((r) => Object.assign({}, r, { at: new Date(r.at).toISOString(), changes: (() => { try { return JSON.parse(r.changes); } catch (e) { return r.changes; } })() })) });
+  }));
+  a.get('/api/audit/verify', user(async (req, res) => {
+    if (!(await auditReader(req.user))) { res.status(403).json({ error: 'Only QA approvers and administrators verify the server audit trail.' }); return; }
+    let prev = common.GENESIS; let after = 0; let n = 0; let broken = null;
+    for (;;) {
+      const rows = await store.auditAll(after, 2000); if (!rows.length) break;
+      for (const r of rows) {
+        const e = Object.assign({}, r, { at: new Date(r.at).toISOString() });
+        if (r.prev_hash !== prev || common.auditHash(e, prev) !== r.row_hash) { broken = { audit_id: Number(r.audit_id), doc_id: r.doc_id, at: e.at }; break; }
+        prev = r.row_hash; after = Number(r.audit_id); n++;
+      }
+      if (broken) break;
     }
-    const pw = await vis.planWrite(store, req.user, docs); if (pw.err) { await store.logSession(req.user.login, false, ip(req), 'Write refused: ' + pw.err.slice(0, 300)); res.status(403).json({ error: pw.err }); return; }
-    try { const r = pw.keep.length ? await store.put(pw.keep, req.user, ip(req)) : { docs: [], conflicts: [] }; res.status(200).json({ seq: await store.maxSeq(), docs: r.docs.concat(pw.echo), conflicts: r.conflicts }); }
-    catch (e) { res.status(500).json({ error: String(e.message || e) }); }
-  });
+    res.json({ ok: !broken, rows: n, broken, last: prev });
+  }));
+  a.get('/api/signatures', user(async (req, res) => {
+    if (!(await auditReader(req.user))) { res.status(403).json({ error: 'Only QA approvers and administrators read the signature register.' }); return; }
+    res.json({ rows: (await store.signatures({ doc: req.query.doc })).map((r) => Object.assign({}, r, { at: new Date(r.at).toISOString(), used_at: r.used_at ? new Date(r.used_at).toISOString() : null, signed_docs: (() => { try { return JSON.parse(r.signed_docs); } catch (e) { return null; } })() })) });
+  }));
   return a;
 }
 
-if (require.main === module) {
+// b81: start listening at once (Hostinger's Passenger requires listen() within 3 seconds and loads this file with
+// require, so require.main is not this module there: src/start.js calls start()); requests wait for the store with 503
+function start() {
+  let ready = null; let failed = null;
+  const outer = express();
+  outer.disable('x-powered-by');
+  outer.use((req, res, next) => {
+    if (ready) { ready(req, res, next); return; }
+    res.set({ 'Retry-After': '5', 'Cache-Control': 'no-store' }).status(503).json({ error: failed ? 'The eQMS server could not start. The owner of the server finds the reason in its log.' : 'The eQMS server is starting. Try again in a moment.' });
+  });
+  const port = Number(process.env.PORT || 8080);
+  const server = outer.listen(port, () => console.log('eQMS server listening on port ' + port));
   const store = makeStore();
-  store.init().then(() => {
-    const port = Number(process.env.PORT || 8080);
-    app(store).listen(port, () => console.log('eQMS server on port ' + port + ' with ' + store.name + (process.env.EQMS_SECRET ? '' : ' (EQMS_SECRET not set: sessions end when the server restarts)')));
-  }).catch((e) => { console.error('Cannot start: ' + (e.message || e)); process.exit(1); });
+  store.init().then(async () => {
+    // b81: the private folder (first password, reset file, import log, and here the SQLite file) is the owner's alone
+    try { fs.mkdirSync(auth.privateDir(), { recursive: true, mode: 0o700 }); fs.chmodSync(auth.privateDir(), 0o700); } catch (e) { }
+    if (store.name === 'sqlite') for (const f of [store.file, store.file + '-wal', store.file + '-shm']) { try { fs.chmodSync(f, 0o600); } catch (e) { } }
+    // b81: the first start on a new SQLite store copies the records of the website's PHP store (EQMS_IMPORT_MYSQL_CONFIG)
+    if (process.env.EQMS_IMPORT_MYSQL_CONFIG) {
+      const r = await importMysql(store, { config: process.env.EQMS_IMPORT_MYSQL_CONFIG, privateDir: auth.privateDir() });
+      console.log('[eqms] ' + (r.skipped ? 'Import from MySQL skipped: the store already has ' + r.rows + ' records.' : 'Imported from MySQL: ' + r.records + ' records, ' + r.history + ' earlier versions, ' + r.signatures + ' signatures.'));
+    }
+    await auth.strengthenPasswords(store); await auth.createSuperadmin(store);
+    ready = app(store);
+    console.log('eQMS server ready with ' + store.name + (process.env.EQMS_SECRET || !oidc.on() ? '' : ' (EQMS_SECRET not set: a Microsoft sign-in under way fails if the server restarts)'));
+  }).catch((e) => { failed = e; console.error('Cannot start: ' + (e.message || e)); if (process.env.EQMS_EXIT_ON_FAIL !== 'false') setTimeout(() => process.exit(1), 200); });
+  return server;
 }
-module.exports = { app, makeStore };
+
+if (require.main === module) start();
+module.exports = { app, makeStore, start };

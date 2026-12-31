@@ -183,7 +183,7 @@ if ($hasStore -eq '0') {
   Invoke-SqlFile -Server $SqlServer -Database 'eqms' -File (Join-Path $sqlDir '02_views.sql') | Out-Null
   Write-Host 'Tables, views and roles created.'
 } else {
-  foreach ($up in @('03_upgrade_b74.sql', '03_upgrade_b75.sql')) { Invoke-SqlFile -Server $SqlServer -Database 'eqms' -File (Join-Path $sqlDir $up) | Out-Null }
+  foreach ($up in @('03_upgrade_b74.sql', '03_upgrade_b75.sql', '03_upgrade_b78.sql', '03_upgrade_b79.sql', '03_upgrade_b80.sql')) { Invoke-SqlFile -Server $SqlServer -Database 'eqms' -File (Join-Path $sqlDir $up) | Out-Null }
   Write-Host 'Existing database kept and upgraded to the current views (records are not touched).'
 }
 $appPwd = New-RandomSecret -Bytes 24 -Password
@@ -195,9 +195,13 @@ Invoke-SqlQuery -Server $SqlServer -Database 'msdb' -Query "IF USER_ID(N'NT AUTH
 
 # ---------------------------------------------------------------- 4. eQMS server
 Step '4. eQMS server'
-& robocopy (Join-Path $PSScriptRoot 'server') $InstallFolder /MIR /XF .env /XD data /NJH /NJS /NFL /NDL /NP | Out-Null
+& robocopy (Join-Path $PSScriptRoot 'server') $InstallFolder /MIR /XF .env /XD data private /NJH /NJS /NFL /NDL /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw 'Copying the eQMS server files failed.' }
 $envFile = Join-Path $InstallFolder '.env'
+# b80: the first password of superadmin is written by the server into this folder, readable by administrators only
+$privDir = Join-Path $InstallFolder 'private'
+New-Item -ItemType Directory -Force -Path $privDir | Out-Null
+& icacls $privDir /inheritance:r /grant:r 'BUILTIN\Administrators:(OI)(CI)F' 'NT AUTHORITY\SYSTEM:(OI)(CI)F' /Q | Out-Null
 $keep = @{}
 if (Test-Path $envFile) { Get-Content $envFile | Where-Object { $_ -match '^\s*([A-Z0-9_]+)\s*=(.*)$' } | ForEach-Object { $k = $Matches[1]; $v = $Matches[2].Trim(); if ($v -match '^"(.*)"$' -or $v -match "^'(.*)'$") { $v = $Matches[1] }; $keep[$k] = $v } }
 $set = [ordered]@{
@@ -205,6 +209,8 @@ $set = [ordered]@{
   MSSQL_ENCRYPT = 'true'; MSSQL_TRUST_CERT = 'true'; PORT = "$AppPort"
   EQMS_SECRET = $(if ($keep['EQMS_SECRET']) { $keep['EQMS_SECRET'] } else { New-RandomSecret -Bytes 32 })
   EQMS_SESSION_MINUTES = $(if ($keep['EQMS_SESSION_MINUTES']) { $keep['EQMS_SESSION_MINUTES'] } else { '480' })
+  EQMS_IDLE_MINUTES = $(if ($keep['EQMS_IDLE_MINUTES']) { $keep['EQMS_IDLE_MINUTES'] } else { '15' })
+  EQMS_PRIVATE_DIR = $privDir
 }
 $lines = @('# eQMS server settings, written by Setup-eQMS.ps1. Readable by administrators only. Optional settings (email, AI, LibreOffice) are described in .env.example.')
 # values are quoted: in a .env file an unquoted # starts a comment
@@ -261,7 +267,7 @@ Step '6. Summary'
 $sum = @(
   "eQMS on SQL Server Express - set up $(Get-Date -Format 'dd MMM yyyy HH:mm') by $me on $env:COMPUTERNAME",
   '',
-  "App:                 http://localhost:$AppPort   (first sign-in: superadmin / Super@2026, then set a new password)",
+  "App:                 http://localhost:$AppPort   (first sign-in: superadmin with the temporary password in $privDir\eqms-first-password.txt, then set a new password and delete the file)",
   "Live database:       $DataFolder\eqms.mdf and eqms_log.ldf  (SQL Server 2025 Express, instance $Instance, port $SqlPort, 50 GB limit)$(if ($dbInDrive) { '  IN GOOGLE DRIVE: this PC only; the Drive copy is not a backup' })",
   "Local backups:       $BackupFolder  (full daily at $FullBackupTime, log every $LogBackupMinutes minutes, kept $LocalKeepDays days)",
   "Google Drive copies: $(if ($CloudFolder) { $CloudFolder + $(if ($encrypt) { '  (encrypted, kept ' + $CloudKeepDays + ' days)' } else { '  (NOT encrypted)' }) } else { 'none' })",

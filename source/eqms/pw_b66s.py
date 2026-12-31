@@ -17,7 +17,9 @@ class H(BaseHTTPRequestHandler):
         b = json.dumps(out[1]).encode(); self.send_response(out[0]); self.send_header('content-type', 'application/json'); self.send_header('content-length', str(len(b))); self.end_headers(); self.wfile.write(b)
 mock = HTTPServer(('127.0.0.1', 0), H); threading.Thread(target=mock.serve_forever, daemon=True).start()
 dbf = tempfile.mktemp(suffix='.sqlite'); PORT = '8097'; B = 'http://localhost:' + PORT
-env = dict(os.environ, PORT=PORT, EQMS_DB='sqlite', EQMS_SQLITE_FILE=dbf, EQMS_SECRET='t66', ANTHROPIC_API_KEY='sk-ant-test-66', EQMS_AI_URL='http://127.0.0.1:%d/v1/messages' % mock.server_address[1])
+PRIV = tempfile.mkdtemp(prefix='eqmspriv_')  # b80: the first password is generated on the server, in the private folder
+FIRSTPW = lambda: re.search(r'Temporary password: (\S+)', open(PRIV + '/eqms-first-password.txt').read())[1]
+env = dict(os.environ, PORT=PORT, EQMS_DB='sqlite', EQMS_SQLITE_FILE=dbf, EQMS_PRIVATE_DIR=PRIV, EQMS_SECRET='t66', ANTHROPIC_API_KEY='sk-ant-test-66', EQMS_AI_URL='http://127.0.0.1:%d/v1/messages' % mock.server_address[1])
 srv = subprocess.Popen(['node', 'src/server.js'], cwd=S + '/server', env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 try:
     for _ in range(60):
@@ -27,7 +29,7 @@ try:
     with sync_playwright() as p:
         b = p.chromium.launch(); errs = []
         A = b.new_context(viewport={'width': 1440, 'height': 1000}).new_page(); A.add_init_script(open('/home/claude/eqms/autosign.js').read()); A.on('pageerror', lambda e: errs.append(str(e)))
-        A.goto(B + '/'); A.wait_for_selector('#lg-id'); signin(A, 'superadmin', 'Super@2026', 'Admin#Server2026'); A.wait_for_timeout(1500)
+        A.goto(B + '/'); A.wait_for_selector('#lg-id'); signin(A, 'superadmin', FIRSTPW(), 'Admin#Server2026'); A.wait_for_timeout(1500)
         nav(A, 'AI assistant')
         ok('Claude' in txt(A, '#ag-brain-chip') and '/api/agent/llm' in txt(A, '#ag-brain-txt'), 'server mode: Claude through the eQMS server is the brain', txt(A, '#ag-brain-txt'))
         fill(A, '#ag-q', 'How many deviations by status?'); A.locator('#ag-ask').click()

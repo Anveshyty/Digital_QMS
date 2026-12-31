@@ -2,8 +2,10 @@
 exec(open('/home/claude/eqms/pw_b51.py').read().split('def wcsv')[0].replace("run(", "_run_unused("))
 import subprocess, tempfile, urllib.request, json, os, time, sqlite3
 dbf = tempfile.mktemp(suffix='.sqlite')
-env = dict(os.environ, PORT='8098', EQMS_DB='sqlite', EQMS_SQLITE_FILE=dbf, EQMS_SECRET='t74')
-srv = subprocess.Popen(['node', 'src/server.js'], cwd=S + '/server', env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+PRIV = tempfile.mkdtemp(prefix='eqmspriv_')  # b80: the first password is generated on the server, in the private folder
+FIRSTPW = lambda: re.search(r'Temporary password: (\S+)', open(PRIV + '/eqms-first-password.txt').read())[1]
+env = dict(os.environ, PORT='8098', EQMS_DB='sqlite', EQMS_SQLITE_FILE=dbf, EQMS_PRIVATE_DIR=PRIV, EQMS_SECRET='t74')
+srv = subprocess.Popen(['node', 'src/server.js'], cwd=S + '/server', env=env, stdout=open('/tmp/b74s_srv.log', 'w'), stderr=subprocess.STDOUT)
 def ctxpage(b, errs):
     c = b.new_context(accept_downloads=True); c.add_init_script(open('/home/claude/eqms/autosign.js').read()); pg = c.new_page(); pg.on('pageerror', lambda e: errs.append(str(e))); pg.goto('http://localhost:8098/'); pg.wait_for_selector('#lg-id'); return pg
 try:
@@ -13,7 +15,7 @@ try:
         except Exception: time.sleep(0.5)
     with sync_playwright() as p:
         b = p.chromium.launch(); errs = []
-        A = ctxpage(b, errs); signin(A, 'superadmin', 'Super@2026', 'Admin#Server2026')
+        A = ctxpage(b, errs); signin(A, 'superadmin', FIRSTPW(), 'Admin#Server2026')
         A.wait_for_timeout(4000)
         import hashlib, urllib.request as U
         _jd = json.dumps
@@ -24,7 +26,8 @@ try:
                 with U.urlopen(rq) as r: return r.status, json.loads(r.read())
             except U.HTTPError as e: return e.code, json.loads(e.read() or b'{}')
         st, sj = api('POST', '/session', {'login': 'superadmin', 'password': 'Admin#Server2026'}); tok = sj['token']
-        H = lambda l: hashlib.sha256(('eqms|' + l + '|Sign@2026').encode()).hexdigest()
+        api('POST', '/sign', {'name': 'Super administrator', 'password': 'Admin#Server2026'}, tok)  # b80: the server takes these as a restored backup only after the super administrator signs
+        H = lambda l: hashlib.sha256(('eqms|' + l + '|Qa#Server2026x').encode()).hexdigest()
         enc = lambda s: ''.join(c if (c.isalnum() or c in '._-') else '_%x_' % ord(c) for c in s)
         roles = {'viewer': ['view', 'export'], 'qa': ['view', 'raise', 'edit', 'review', 'execute', 'train', 'approveDept', 'approveQa', 'trainMgmt', 'export']}
         users = [('auditor', 'External auditor', ['viewer'], 'External', 'External account'), ('headqa', 'Head of QA', ['qa'], 'Quality Assurance', 'Employee')]
@@ -47,7 +50,7 @@ try:
         ok(n_all == 5 and n_eff == 2, 'server: starting data saved; document_visibility marks %d of %d versions effective' % (n_eff, n_all))
         B = ctxpage(b, errs); PUTS = []
         B.on('request', lambda rq: PUTS.append(rq.post_data) if rq.method == 'PUT' else None)
-        signin(B, 'auditor', 'Sign@2026'); B.wait_for_timeout(3000)
+        signin(B, 'auditor', 'Qa#Server2026x'); B.wait_for_timeout(3000)
         got = B.evaluate("()=>{const c=window.__comp; const H=c.dmsH(); const d=c.state.dcDocs||[]; return {n:d.length, notEff:d.filter(x=>!H.released(x)).length}}")
         ok(got['n'] == n_eff and got['notEff'] == 0, 'server: the external auditor\'s app holds only the effective versions', got)
         hs = B.evaluate("()=>(window.__comp.state.rmUsers||[]).filter(u=>u.login!=='auditor'&&u.pwH).length")
@@ -61,7 +64,7 @@ try:
         refused = con.execute("SELECT COUNT(*) FROM api_session_log WHERE user_login='auditor' AND note LIKE 'Write refused%'").fetchone()[0]
         ok(refused == 0 and 'could not' not in st.lower() and 'refused' not in st.lower(), 'server: the auditor signs in and views a document with no refused save', (refused, st[:120]))
         ok(con.execute("SELECT COUNT(*) FROM api_write_log WHERE user_login='auditor'").fetchone()[0] >= 1 and con.execute("SELECT COUNT(*) FROM record_store WHERE coll='dcDocs' AND changed_by='External auditor'").fetchone()[0] == 0 and con.execute("SELECT COUNT(*) FROM record_store WHERE coll='dcDocs' AND kind='R'").fetchone()[0] == n_all, 'server: the auditor session saves its own sign-in and access records but changes nothing in the register')
-        C = ctxpage(b, errs); signin(C, 'headqa', 'Sign@2026'); C.wait_for_timeout(3000)
+        C = ctxpage(b, errs); signin(C, 'headqa', 'Qa#Server2026x'); C.wait_for_timeout(3000)
         ok(C.evaluate("()=>(window.__comp.state.dcDocs||[]).length") == n_all, 'server: Head of QA receives every version')
         ok(not errs, 'no page errors', errs[:3]); b.close()
 finally:

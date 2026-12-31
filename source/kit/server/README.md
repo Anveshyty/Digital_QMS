@@ -26,10 +26,16 @@ Browser (eQMS app) ──HTTPS──> reverse proxy (IIS / nginx) ──> eqms s
 **Other rules:**
 - **Document visibility on the server (b74):** `GET /api/docs` sends viewer-only and external accounts effective document versions only (and versions whose read and understood training they are assigned), with the register order to match, and never another person's password hash. Such accounts cannot write document versions, other people's accounts or roles; a refused write is answered 403 and recorded in `api_session_log`. People who work on documents (Raise, Review, QA approval, Document controller, Edit, administrators) receive everything, as before.
 - **Version checks:** every write carries the version it was based on. If someone else saved the record in between, the write is refused, and the app shows the newer version and tells the user.
+- **The server decides (b80, enterprise phase 1):** every row of every save is checked by the server against the person's roles, the allowed next state of the record, the permission each decision needs, who did what in the record (nobody records another person's action), author and reviewer separation, overdue training, equipment status and the logbook formats. A refused row is not saved; the answer lists it under `refused` with the reason, the app shows the reason, and `api_write_log` records it as `refused`. The same rules run on the website's PHP record store, and the website's test suite (`server/test/api_test.py`, `b75_test.py` in the Digital_QMS repository) passes against this server on SQLite and on SQL Server.
+- **Electronic signatures (b80):** the app sends the signature password to `POST /api/sign`; the server checks it (bcrypt), writes `eqms.api_signature`, and only then accepts the Signed log entry, once, within 10 minutes. The row records the meaning, the SHA-256 of the log entry and every record saved with it (id, version, SHA-256). Signatures are never deleted, and a used one cannot be changed. View `eqms.server_signatures`; app: Audit trail, Server audit trail, Signature register.
+- **Server audit trail (b80):** one row of `eqms.api_audit` per change, written in the same transaction with the server's UTC time, the person signed in, the record, version, action, each field changed (old and new value; passwords hidden) and the signatures used. Append-only (trigger, `DENY UPDATE`), and each row carries the SHA-256 of the row before it: `GET /api/audit/verify` recomputes the chain and names the first row changed outside eQMS. `GET /api/audit?record=...` and `GET /api/signatures` for QA approvers and administrators. View `eqms.server_audit_trail`.
 - **Sign-in:**
-  - Checked on the server against the password hashes the app keeps.
-  - Five failures lock the login for 15 minutes, and an account locked in eQMS stays locked.
-  - Sessions are signed tokens that end after 8 hours (`EQMS_SESSION_MINUTES`) or at sign-out.
+  - Checked on the server against bcrypt hashes; the app sends the SHA-256 of a new password once, and no hash is ever sent to a browser (`pwH` shows `server`). Earlier fast hashes are wrapped in bcrypt when the server starts. The published passwords and the last three are refused.
+  - A new database gets the account `superadmin` with a random temporary password in `eqms-first-password.txt` in the private folder (`EQMS_PRIVATE_DIR`, default: the data folder), readable by its owner only. `Super@2026` is not accepted. If nobody knows the superadmin password, put an empty file `eqms-reset-superadmin.txt` there: the next request gives a new temporary password, unlocks the account and ends its sessions.
+  - Five failures per login ID, or thirty per address, in 15 minutes lock the login for 15 minutes (counted in the database, so every server node sees them), and an account locked in eQMS stays locked.
+  - Sessions are random tokens; the server keeps only their SHA-256 in `eqms_rt.api_session`. A session ends after 15 minutes without activity (`EQMS_IDLE_MINUTES`; the app's background refresh is not activity), after 8 hours (`EQMS_SESSION_MINUTES`), at sign-out, or when the account is deactivated or its password reset. `EQMS_SINGLE_SESSION=true` keeps one session per person.
+  - Saves and signatures from a computer whose clock is more than `EQMS_MAX_SKEW_SECONDS` (300) off the server's are refused, with a message saying by how much.
+  - **Sign in with Microsoft (Entra ID, optional):** register an app in Entra ID (web, redirect URI `https://<host>/api/oidc/callback`, a client secret), then set `EQMS_OIDC_ISSUER=https://login.microsoftonline.com/<tenant id>/v2.0`, `EQMS_OIDC_CLIENT_ID`, `EQMS_OIDC_CLIENT_SECRET` (and `EQMS_OIDC_REDIRECT_URI` behind a proxy). The sign-in page then offers Sign in with Microsoft. The company account (claim `preferred_username`, `EQMS_OIDC_CLAIM`) is matched with the email (or `sso`) field of the eQMS account. Enforce MFA with Conditional Access, or set `EQMS_OIDC_REQUIRE_MFA=true` to require the `mfa` claim. `EQMS_OIDC_ONLY=true` leaves password sign-in only to accounts of kind External or System. Electronic signatures still need the eQMS password. Set `EQMS_SECRET` when you run more than one server node.
   - Nothing is sent to the browser before sign-in.
   - An account cannot sign in before its joining date, or with a temporary password whose validity (1 to 7 days, set by the super administrator) has ended. The server refuses both with a clear message.
 - **Forgot your password:** the sign-in page sends the request to `POST /api/reset-request` (no session needed). The server gives the same answer for every login ID, allows three requests per login ID a day and ten an hour per computer, and stores the request for the super administrator, who resets the password with an electronic signature.
@@ -49,7 +55,7 @@ Browser (eQMS app) ──HTTPS──> reverse proxy (IIS / nginx) ──> eqms s
    docker compose up -d
    ```
    This starts SQL Server 2022 and creates the `eqms` database and the login `eqms_app` (`sql/init.sh`), then starts the server on port 8080.
-4. Open `http://<host>:8080`. Sign in as `superadmin` with `Super@2026` and set your own password. The starting password works only while the database has no user accounts.
+4. Open `http://<host>:8080`. Sign in as `superadmin` with the temporary password in `data/eqms-first-password.txt` (`docker compose exec eqms cat data/eqms-first-password.txt`), set your own password and delete the file.
 5. Set up the system in Administration: starter packs, then import users and masters.
 
 ## Option B: your SQL Server and a Windows or Linux server
@@ -59,6 +65,7 @@ Browser (eQMS app) ──HTTPS──> reverse proxy (IIS / nginx) ──> eqms s
    sqlcmd -S <server> -d eqms -b -i sql/01_schema.sql
    sqlcmd -S <server> -d eqms -b -i sql/02_views.sql
    ```
+   On an existing database, run the upgrade scripts in order instead (`03_upgrade_b74.sql` ... `03_upgrade_b80.sql`); each can run twice. The b80 server does not start until `03_upgrade_b80.sql` has run.
 2. **Login.** Create a login and user for the service, and add the user to the role `eqms_api`.
 3. **Service.** Install Node.js 22 LTS, then in this folder run:
    ```
@@ -93,7 +100,18 @@ EQMS_DB=sqlite npm start
 
 This keeps the database in `data/eqms.sqlite`, with the same tables, history, append-only rules and views. `npm test` runs the API checks on a temporary SQLite file.
 
+## Hostinger web hosting (Premium and up), as on sqlcloudly.com (b81)
+
+The server runs as a Node.js website on SQLite, and also serves the public pages of the website when a `site/` folder is beside `src/` (or `EQMS_SITE_DIR` names one): the home page that loads the app, `index.md` for agents that ask for Markdown, the other pages, and the read-only MCP endpoint `/mcp`.
+
+1. Upload the archive (`src`, `public`, `site`, `sql`, `package.json`, `package-lock.json`) and build it as an **Express** app with Node.js 22 and entry file **`src/start.js`**. Hostinger's Passenger loads the entry file with `require` and needs `listen()` within 3 seconds: `start.js` listens at once and answers 503 "starting" until the store is ready.
+2. Environment variables (hPanel or the API): `EQMS_DB=sqlite`, `EQMS_SQLITE_FILE=/home/<user>/eqms-data/eqms.sqlite`, `EQMS_PRIVATE_DIR=/home/<user>/eqms-data` (outside `public_html` and outside the build folder, so a new build never replaces the records), `EQMS_PROXY_HOPS=1` (the visitor's address is the one Hostinger's proxy added, which the visitor cannot write), `EQMS_TZ=Asia/Kolkata`.
+3. Leave only the Passenger lines in `public_html/.htaccess`: the server keeps the website's rules itself.
+4. The private folder is created with mode 0700 and the SQLite files with 0600. Hostinger's scheduled backups include them.
+
 ## Moving data in
+
+- **From the website's PHP record store (MySQL or MariaDB), once (b81):** set `EQMS_IMPORT_MYSQL_CONFIG` to the PHP store's `eqms-config.php` (it is read on the server and never copied). On the first start with an empty SQLite store, every record, every earlier version, the write log, the sign-in log and the signatures are copied in one transaction, read back and compared (SHA-256), and the result is written to `eqms-import.log` in the private folder. Passwords keep working (both servers use bcrypt); everyone signs in again. The server audit trail starts with one `imported` row per record. The MySQL database is only read. Later starts skip the import, so the variable can stay or be removed.
 
 - **From the downloaded file or the hosted link:** in the app, open SQL database and download the SQLite database (a signed export). Then sign in here as superadmin and use **Restore from a SQLite file** on the same page. Every record is written to the server with your name and a new version.
 

@@ -25,7 +25,7 @@ Install
      An existing eqms database is moved into the new folder and checked.
   4. When it finishes, copy C:\eQMS\Keys\eqms-backup.key to a USB stick kept outside the PC
      and outside Google Drive. Without it the Google Drive backups cannot be opened.
-  5. Sign in at http://localhost:8080 as superadmin / Super@2026 and set a new password.
+  5. Sign in at http://localhost:8080 as superadmin with the temporary password in <install folder>\private\eqms-first-password.txt (the summary shows the path), set a new password and delete the file.
 
 Every day / every quarter
   Check:          powershell -ExecutionPolicy Bypass -File C:\eQMS\Kit\scripts\Check-eQMS.ps1

@@ -114,9 +114,14 @@ SELECT rs.[record_id] AS [record_key],
   j.[layout_ftr],
   j.[layout_sig],
   j.[sigs],
-  j.[hist]
+  j.[hist],
+  j.[word_file],
+  j.[word_sha256],
+  j.[word_edited_by],
+  j.[word_edited_at],
+  j.[word_history]
 FROM [eqms].[record_store] AS rs
-CROSS APPLY OPENJSON(rs.[body]) WITH ([id] NVARCHAR(MAX) '$."id"', [ver] NVARCHAR(MAX) '$."ver"', [type] NVARCHAR(MAX) '$."type"', [title] NVARCHAR(MAX) '$."title"', [dept] NVARCHAR(MAX) '$."dept"', [purpose] NVARCHAR(MAX) '$."purpose"', [status] NVARCHAR(MAX) '$."status"', [author] NVARCHAR(MAX) '$."author"', [reviewer] NVARCHAR(MAX) '$."reviewer"', [approver] NVARCHAR(MAX) '$."approver"', [on_date] NVARCHAR(MAX) '$."on"', [eff] NVARCHAR(MAX) '$."eff"', [eff_by] NVARCHAR(MAX) '$."effBy"', [next] NVARCHAR(MAX) '$."next"', [cc] NVARCHAR(MAX) '$."cc"', [reason] NVARCHAR(MAX) '$."reason"', [prev] NVARCHAR(MAX) '$."prev"', [sections] NVARCHAR(MAX) '$."sections"' AS JSON, [layout_hdr] NVARCHAR(MAX) '$."layout"."hdr"' AS JSON, [layout_ftr] NVARCHAR(MAX) '$."layout"."ftr"' AS JSON, [layout_sig] NVARCHAR(MAX) '$."layout"."sig"' AS JSON, [sigs] NVARCHAR(MAX) '$."sigs"' AS JSON, [hist] NVARCHAR(MAX) '$."hist"' AS JSON) AS j
+CROSS APPLY OPENJSON(rs.[body]) WITH ([id] NVARCHAR(MAX) '$."id"', [ver] NVARCHAR(MAX) '$."ver"', [type] NVARCHAR(MAX) '$."type"', [title] NVARCHAR(MAX) '$."title"', [dept] NVARCHAR(MAX) '$."dept"', [purpose] NVARCHAR(MAX) '$."purpose"', [status] NVARCHAR(MAX) '$."status"', [author] NVARCHAR(MAX) '$."author"', [reviewer] NVARCHAR(MAX) '$."reviewer"', [approver] NVARCHAR(MAX) '$."approver"', [on_date] NVARCHAR(MAX) '$."on"', [eff] NVARCHAR(MAX) '$."eff"', [eff_by] NVARCHAR(MAX) '$."effBy"', [next] NVARCHAR(MAX) '$."next"', [cc] NVARCHAR(MAX) '$."cc"', [reason] NVARCHAR(MAX) '$."reason"', [prev] NVARCHAR(MAX) '$."prev"', [sections] NVARCHAR(MAX) '$."sections"' AS JSON, [layout_hdr] NVARCHAR(MAX) '$."layout"."hdr"' AS JSON, [layout_ftr] NVARCHAR(MAX) '$."layout"."ftr"' AS JSON, [layout_sig] NVARCHAR(MAX) '$."layout"."sig"' AS JSON, [sigs] NVARCHAR(MAX) '$."sigs"' AS JSON, [hist] NVARCHAR(MAX) '$."hist"' AS JSON, [word_file] NVARCHAR(MAX) '$."word"."name"', [word_sha256] NVARCHAR(MAX) '$."word"."hash"', [word_edited_by] NVARCHAR(MAX) '$."word"."by"', [word_edited_at] NVARCHAR(MAX) '$."word"."when"', [word_history] NVARCHAR(MAX) '$."wordHist"' AS JSON) AS j
 WHERE rs.[coll] = N'tpRecs' AND rs.[kind] IN ('R', 'L', 'V') AND rs.[deleted] = 0;
 GO
 -- Sections of each document template with guidance and whether the section is required (b75)

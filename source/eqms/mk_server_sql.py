@@ -163,6 +163,19 @@ GO"""]
 B75_SQ = ["""CREATE VIEW IF NOT EXISTS document_template_sections AS SELECT rs.record_id || '|' || (CAST(s.key AS INTEGER) + 1) AS section_key, rs.record_id AS record_key, json_extract(rs.body,'$."id"') AS template_id, json_extract(rs.body,'$."ver"') AS version, json_extract(rs.body,'$."type"') AS type_id, json_extract(rs.body,'$."status"') AS template_status, CAST(s.key AS INTEGER) + 1 AS seq, json_extract(s.value,'$."no"') AS section_no, json_extract(s.value,'$."head"') AS heading, json_extract(s.value,'$."guide"') AS guidance, CASE WHEN json_extract(s.value,'$."req"') IN (1, 'true') THEN 1 ELSE 0 END AS is_required, rs.changed_at, rs.changed_by FROM record_store rs, json_each(rs.body,'$."sections"') s WHERE rs.coll = 'tpRecs' AND rs.kind = 'R' AND rs.deleted = 0;""",
 """CREATE VIEW IF NOT EXISTS document_template_layout AS SELECT rs.record_id AS record_key, json_extract(rs.body,'$."id"') AS template_id, json_extract(rs.body,'$."ver"') AS version, p.part, CAST(f.key AS INTEGER) + 1 AS seq, f.value AS field, CASE WHEN (p.part = 'Header' AND f.value IN ('Document number', 'Version', 'Effective date')) OR (p.part = 'Footer' AND f.value IN ('Page x of y', 'Format number of this template')) OR (p.part = 'Signature block' AND f.value IN ('Prepared by', 'Reviewed by', 'Approved by (QA)')) THEN 1 ELSE 0 END AS is_required, rs.changed_at, rs.changed_by FROM record_store rs JOIN (SELECT 'Header' AS part, '$."layout"."hdr"' AS path UNION ALL SELECT 'Footer', '$."layout"."ftr"' UNION ALL SELECT 'Signature block', '$."layout"."sig"') p, json_each(rs.body, p.path) f WHERE rs.coll = 'tpRecs' AND rs.kind = 'R' AND rs.deleted = 0;"""]
 V.extend(B75_MS); SQ.extend(B75_SQ)
+# b78: steps proposed by the AI designer of eBMR and eBPR, one row each
+B78_MS = ["""-- Steps proposed by the AI designer for each eBMR or eBPR design, with confidence, source reference and review notes (b78)
+CREATE VIEW [eqms].[batch_record_design_steps] AS
+SELECT rs.[record_id] + N'|' + CAST(CAST(s.[key] AS INT) + 1 AS NVARCHAR(10)) AS [step_key], rs.[record_id] AS [record_key], JSON_VALUE(rs.[body], '$."id"') AS [design_id], JSON_VALUE(rs.[body], '$."status"') AS [design_status],
+  CAST(s.[key] AS INT) + 1 AS [seq], j.[section], j.[title], j.[step_type], j.[unit], TRY_CONVERT(DECIMAL(19,4), j.[min_limit]) AS [min_limit], TRY_CONVERT(DECIMAL(19,4), j.[max_limit]) AS [max_limit], j.[material_id],
+  TRY_CONVERT(DECIMAL(19,4), j.[theoretical_qty]) AS [theoretical_qty], TRY_CONVERT(DECIMAL(19,4), j.[tolerance_pct]) AS [tolerance_pct], CAST(ISNULL(j.[is_critical], 0) AS BIT) AS [is_critical], j.[done_by], j.[checked_by], j.[confidence], CAST(ISNULL(j.[is_included], 0) AS BIT) AS [is_included], j.[source_ref], j.[source_text], rs.[changed_at], rs.[changed_by]
+FROM [eqms].[record_store] AS rs
+CROSS APPLY OPENJSON(rs.[body], '$."steps"') AS s
+CROSS APPLY OPENJSON(s.[value]) WITH ([section] NVARCHAR(80) '$."sec"', [title] NVARCHAR(200) '$."title"', [step_type] NVARCHAR(10) '$."t"', [unit] NVARCHAR(30) '$."unit"', [min_limit] NVARCHAR(40) '$."min"', [max_limit] NVARCHAR(40) '$."max"', [material_id] NVARCHAR(20) '$."mat"', [theoretical_qty] NVARCHAR(40) '$."theo"', [tolerance_pct] NVARCHAR(40) '$."tol"', [is_critical] BIT '$."crit"', [done_by] NVARCHAR(6) '$."who"', [checked_by] NVARCHAR(6) '$."chk"', [confidence] NVARCHAR(10) '$."conf"', [is_included] BIT '$."inc"', [source_ref] NVARCHAR(60) '$."srcAt"', [source_text] NVARCHAR(300) '$."srcTxt"') AS j
+WHERE rs.[coll] = N'bdRecs' AND rs.[kind] = 'R' AND rs.[deleted] = 0 AND ISJSON(rs.[body]) = 1;
+GO"""]
+B78_SQ = ["""CREATE VIEW IF NOT EXISTS batch_record_design_steps AS SELECT rs.record_id || '|' || (CAST(s.key AS INTEGER) + 1) AS step_key, rs.record_id AS record_key, json_extract(rs.body,'$."id"') AS design_id, json_extract(rs.body,'$."status"') AS design_status, CAST(s.key AS INTEGER) + 1 AS seq, json_extract(s.value,'$.sec') AS section, json_extract(s.value,'$.title') AS title, json_extract(s.value,'$.t') AS step_type, json_extract(s.value,'$.unit') AS unit, json_extract(s.value,'$.min') AS min_limit, json_extract(s.value,'$.max') AS max_limit, json_extract(s.value,'$.mat') AS material_id, json_extract(s.value,'$.theo') AS theoretical_qty, json_extract(s.value,'$.tol') AS tolerance_pct, json_extract(s.value,'$.crit') AS is_critical, json_extract(s.value,'$.who') AS done_by, json_extract(s.value,'$.chk') AS checked_by, json_extract(s.value,'$.conf') AS confidence, json_extract(s.value,'$.inc') AS is_included, json_extract(s.value,'$.srcAt') AS source_ref, json_extract(s.value,'$.srcTxt') AS source_text, rs.changed_at, rs.changed_by FROM record_store rs, json_each(rs.body,'$.steps') s WHERE rs.coll = 'bdRecs' AND rs.kind = 'R' AND rs.deleted = 0;"""]
+V.extend(B78_MS); SQ.extend(B78_SQ)
 AUD_DENY = ['record_store', 'record_store_history', 'documents', 'document_comments', 'record_history', 'record_versions', 'users', 'password_reset_requests', 'file_store', 'api_write_log', 'api_session_log', 'api_mail_log']
 AUD = "-- b74: auditor accounts (eqms_auditor, for example an external inspector with database access) read effective document versions only,\n-- as viewer and external accounts do in the app; they do not read user accounts, reset requests, stored file contents or the server logs.\n" + "\n".join("DENY SELECT ON [eqms].[" + n + "] TO [eqms_auditor];" for n in AUD_DENY) + "\nGRANT SELECT ON [eqms].[documents_effective] TO [eqms_auditor];\nGRANT SELECT ON [eqms].[document_comments_effective] TO [eqms_auditor];\nGRANT SELECT ON [eqms].[record_history_auditor] TO [eqms_auditor];\nGO"
 opens=[(k,C[k][0],C[k][1],DONE[k]) for k in DONE if k in C and any(c['name']=='status' for c in SPEC.get(k,[]))]
@@ -172,6 +185,106 @@ V.append("GRANT SELECT ON SCHEMA::[eqms] TO [eqms_reader];\nGO")
 V.append(AUD)
 open(S+'/server/sql/02_views.sql','w').write('\n'.join(V)+'\n')
 open(S+'/server/src/store/sqlite_views.sql','w').write('\n'.join(SQ)+'\n')
+B80_SQL = """-- b80: server sessions (schema eqms_rt, not GxP data), password checks for electronic signatures bound to what was signed,
+-- the server audit trail (append-only, hash-chained, server time) and single sign-on codes.
+IF SCHEMA_ID(N'eqms_rt') IS NULL EXEC(N'CREATE SCHEMA [eqms_rt] AUTHORIZATION [dbo]');
+GO
+IF COL_LENGTH(N'eqms.api_session_log', N'event') IS NULL ALTER TABLE [eqms].[api_session_log] ADD [event] NVARCHAR(10) NULL;
+GO
+IF OBJECT_ID(N'[eqms_rt].[api_session]', N'U') IS NULL
+CREATE TABLE [eqms_rt].[api_session] (
+    [token_hash] CHAR(64) NOT NULL CONSTRAINT [PK_api_session] PRIMARY KEY CLUSTERED,
+    [user_login] NVARCHAR(100) NOT NULL,
+    [password_hash] NVARCHAR(100) NOT NULL,
+    [created_at] DATETIME2(3) NOT NULL,
+    [last_seen] DATETIME2(3) NOT NULL,
+    [expires_at] DATETIME2(3) NOT NULL,
+    [client_ip] NVARCHAR(64) NULL,
+    [via] NVARCHAR(10) NOT NULL CONSTRAINT [DF_api_session_via] DEFAULT N'password'
+);
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_api_session_login' AND object_id = OBJECT_ID(N'[eqms_rt].[api_session]'))
+    CREATE NONCLUSTERED INDEX [IX_api_session_login] ON [eqms_rt].[api_session] ([user_login]);
+GO
+IF OBJECT_ID(N'[eqms_rt].[api_sso_code]', N'U') IS NULL
+CREATE TABLE [eqms_rt].[api_sso_code] (
+    [code_hash] CHAR(64) NOT NULL CONSTRAINT [PK_api_sso_code] PRIMARY KEY CLUSTERED,
+    [user_login] NVARCHAR(100) NOT NULL,
+    [expires_at] DATETIME2(3) NOT NULL,
+    [client_ip] NVARCHAR(64) NULL
+);
+GO
+IF OBJECT_ID(N'[eqms].[api_signature]', N'U') IS NULL
+CREATE TABLE [eqms].[api_signature] (
+    [signature_id] BIGINT IDENTITY(1,1) NOT NULL CONSTRAINT [PK_api_signature] PRIMARY KEY CLUSTERED,
+    [at] DATETIME2(3) NOT NULL,
+    [signer_login] NVARCHAR(100) NOT NULL,
+    [signer_name] NVARCHAR(200) NOT NULL,
+    [session_login] NVARCHAR(100) NOT NULL,
+    [client_ip] NVARCHAR(64) NULL,
+    [token_hash] CHAR(64) NOT NULL,
+    [method] NVARCHAR(10) NOT NULL CONSTRAINT [DF_api_signature_method] DEFAULT N'password',
+    [used_at] DATETIME2(3) NULL,
+    [doc_id] NVARCHAR(450) NULL,
+    [meaning] NVARCHAR(400) NULL,
+    [entry_sha256] CHAR(64) NULL,
+    [signed_docs] NVARCHAR(MAX) NULL
+);
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_api_signature_token' AND object_id = OBJECT_ID(N'[eqms].[api_signature]'))
+    CREATE NONCLUSTERED INDEX [IX_api_signature_token] ON [eqms].[api_signature] ([token_hash], [signer_name], [used_at]);
+GO
+CREATE OR ALTER TRIGGER [eqms].[tr_api_signature_guard] ON [eqms].[api_signature] AFTER UPDATE, DELETE AS
+BEGIN
+    SET NOCOUNT ON;
+    IF NOT EXISTS (SELECT 1 FROM inserted) AND EXISTS (SELECT 1 FROM deleted) THROW 51005, N'Signatures are never deleted.', 1;
+    IF EXISTS (SELECT 1 FROM deleted WHERE [signed_docs] IS NOT NULL) THROW 51006, N'A used signature cannot be changed.', 1;
+END;
+GO
+IF OBJECT_ID(N'[eqms].[api_audit]', N'U') IS NULL
+CREATE TABLE [eqms].[api_audit] (
+    [audit_id] BIGINT IDENTITY(1,1) NOT NULL CONSTRAINT [PK_api_audit] PRIMARY KEY CLUSTERED,
+    [at] DATETIME2(3) NOT NULL,
+    [user_login] NVARCHAR(100) NOT NULL,
+    [user_name] NVARCHAR(200) NOT NULL,
+    [doc_id] NVARCHAR(450) NOT NULL,
+    [coll] NVARCHAR(100) NOT NULL,
+    [record_id] NVARCHAR(400) NULL,
+    [version] INT NOT NULL,
+    [action] NVARCHAR(20) NOT NULL,
+    [changes] NVARCHAR(MAX) NOT NULL CONSTRAINT [CK_api_audit_json] CHECK (ISJSON([changes]) = 1),
+    [signature_ids] NVARCHAR(400) NULL,
+    [client_ip] NVARCHAR(64) NULL,
+    [prev_hash] CHAR(64) NOT NULL,
+    [row_hash] CHAR(64) NOT NULL
+);
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_api_audit_doc' AND object_id = OBJECT_ID(N'[eqms].[api_audit]'))
+    CREATE NONCLUSTERED INDEX [IX_api_audit_doc] ON [eqms].[api_audit] ([doc_id], [version]);
+GO
+CREATE OR ALTER TRIGGER [eqms].[tr_api_audit_append_only] ON [eqms].[api_audit] AFTER UPDATE, DELETE AS
+BEGIN
+    SET NOCOUNT ON;
+    THROW 51007, N'The server audit trail is append-only.', 1;
+END;
+GO
+CREATE OR ALTER VIEW [eqms].[server_audit_trail] AS
+SELECT [audit_id], [at] AS [at_utc], [user_login], [user_name], [doc_id], [coll] AS [collection], [record_id], [version], [action], [changes], [signature_ids], [client_ip], [prev_hash], [row_hash]
+FROM [eqms].[api_audit];
+GO
+CREATE OR ALTER VIEW [eqms].[server_signatures] AS
+SELECT [signature_id], [at] AS [password_checked_at_utc], [signer_login], [signer_name], [session_login], [method], [used_at] AS [used_at_utc], [doc_id] AS [log_entry], [meaning], [entry_sha256], [signed_docs], [client_ip]
+FROM [eqms].[api_signature];
+GO
+GRANT SELECT, INSERT, UPDATE, DELETE ON SCHEMA::[eqms_rt] TO [eqms_api];
+GRANT SELECT, INSERT, UPDATE ON [eqms].[api_signature] TO [eqms_api];
+GRANT SELECT, INSERT ON [eqms].[api_audit] TO [eqms_api];
+DENY UPDATE ON [eqms].[api_audit] TO [eqms_api];
+DENY SELECT ON SCHEMA::[eqms_rt] TO [eqms_auditor];
+DENY SELECT ON SCHEMA::[eqms_rt] TO [eqms_reader];
+DENY SELECT ON [eqms].[api_signature] ([token_hash]) TO [eqms_auditor];
+GO
+"""
 SCHEMA="""/*
   eQMS server database, part 1 of 2: the record store and its logs, for Microsoft SQL Server 2016 SP1 or later
   or Azure SQL Database. Run once on an empty database in SQLCMD mode (sqlcmd -b -i 01_schema.sql), then 02_views.sql.
@@ -290,7 +403,7 @@ DENY INSERT, UPDATE, DELETE ON SCHEMA::[eqms] TO [eqms_auditor];
 DENY INSERT, UPDATE, DELETE ON SCHEMA::[eqms] TO [eqms_reader];
 GO
 """
-open(S+'/server/sql/01_schema.sql','w').write(SCHEMA)
+open(S+'/server/sql/01_schema.sql','w').write(SCHEMA + B80_SQL)
 print('views',len(V)-2,'sqlite views',len(SQ)-1,'open-record tables',len(opens))
 
 MAIL_DDL = '''CREATE TABLE [eqms].[api_mail_log] (
@@ -353,3 +466,57 @@ for name in want75:
     UP.append(b.strip('\n').replace('CREATE VIEW [eqms].[' + name + ']', 'CREATE OR ALTER VIEW [eqms].[' + name + ']', 1) + '\nGO')
 open(S + '/server/sql/03_upgrade_b75.sql', 'w').write('\n'.join(UP) + '\n')
 print('upgrade b75 views', len(want75))
+
+# b78: upgrade script for a database set up with the b75 views
+blocks = [b for b in '\n'.join(V).split('\nGO')]
+want78 = ['master_batch_records', 'batch_record_designs', 'batch_record_design_steps']
+UP = ["""/*
+  eQMS server database: upgrade to build b78 (30 December 2026), for a database set up with the b75 scripts.
+  Changes views only; eqms.record_store and the logs are not touched. Run in SQLCMD mode: sqlcmd -b -d eqms -i 03_upgrade_b78.sql
+  - master_batch_records: ai_design_id, source_document, bom_auto_mapping (bill of materials linked automatically on its QA approval)
+  - new: batch_record_designs (eBMR and eBPR designed by AI from a draft BMR or BPR, uploaded or pushed from DMS)
+  - new: batch_record_design_steps (each proposed step with confidence, source reference and whether it was included)
+*/
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+GO"""]
+for name in want78:
+    b = next(x for x in blocks if _re.search(r'CREATE VIEW \[eqms\]\.\[' + name + r'\] AS', x))
+    UP.append(b.strip('\n').replace('CREATE VIEW [eqms].[' + name + ']', 'CREATE OR ALTER VIEW [eqms].[' + name + ']', 1) + '\nGO')
+open(S + '/server/sql/03_upgrade_b78.sql', 'w').write('\n'.join(UP) + '\n')
+print('upgrade b78 views', len(want78))
+
+# b79: upgrade script for a database set up with the b78 views
+blocks = [b for b in '\n'.join(V).split('\nGO')]
+want79 = ['documents', 'documents_effective', 'document_templates']
+UP = ["""/*
+  eQMS server database: upgrade to build b79 (30 December 2026), for a database set up with the b78 scripts.
+  Changes views only; eqms.record_store and the logs are not touched. Run in SQLCMD mode: sqlcmd -b -d eqms -i 03_upgrade_b79.sql
+  - documents: file_made_with (Word editor or upload) and file_history (earlier files of the version, kept when the file is edited or replaced)
+  - documents_effective: the same columns for the effective versions
+  - document_templates: word_file, word_sha256, word_edited_by, word_edited_at, word_history (Word layout edited in eQMS)
+*/
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+GO"""]
+for name in want79:
+    b = next((x for x in blocks if _re.search(r'CREATE VIEW \[eqms\]\.\[' + name + r'\] AS', x)), None)
+    if b is None: continue
+    UP.append(b.strip('\n').replace('CREATE VIEW [eqms].[' + name + ']', 'CREATE OR ALTER VIEW [eqms].[' + name + ']', 1) + '\nGO')
+open(S + '/server/sql/03_upgrade_b79.sql', 'w').write('\n'.join(UP) + '\n')
+print('upgrade b79 views', len(UP) - 1)
+
+# b80: upgrade script for a database set up with the b79 scripts (or any earlier one that has run the earlier upgrades)
+UP = ["""/*
+  eQMS server database: upgrade to build b80 (31 December 2026), server-side security.
+  Adds, without touching eqms.record_store: the event column of eqms.api_session_log; schema eqms_rt with the server sessions and
+  single sign-on codes; eqms.api_signature (password checks for electronic signatures, bound to the log entry, its meaning and the
+  SHA-256 of what was signed); eqms.api_audit (the server audit trail, append-only and hash-chained) and the views
+  eqms.server_audit_trail and eqms.server_signatures. Safe to run twice. Run in SQLCMD mode: sqlcmd -b -d eqms -i 03_upgrade_b80.sql
+*/
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+SET NOCOUNT ON;
+GO""", B80_SQL]
+open(S + '/server/sql/03_upgrade_b80.sql', 'w').write('\n'.join(UP) + '\n')
+print('upgrade b80 security tables')
