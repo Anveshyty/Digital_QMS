@@ -1,0 +1,125 @@
+<sc-if value="{{awIsFlg}}" hint-placeholder-val="{{false}}">
+<div style="display:flex;flex-direction:column;gap:24px">
+<div class="muted rl">The detection rules look for entries that need a second look: refused actions in a row, failed passwords, changes outside working hours, deletions, access changes, bursts of changes, self-approval, entries out of time order, many downloads and actions by external or unknown accounts. Each unusual entry is dispositioned by a reviewer who is not the person who acted, with an electronic signature: justified with the evidence, or raised as a deviation. The trail itself is never changed.</div>
+<div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:16px">
+<sc-for list="{{awFlgTiles}}" as="k" hint-placeholder-count="5"><div class="card" style="padding:14px 18px;min-width:0"><div class="muted" style="font-size:13px">{{k.label}}</div><div style="font-size:28px;font-weight:600;font-variant-numeric:tabular-nums;{{k.color}}">{{k.value}}</div></div></sc-for>
+</div>
+<div class="card" style="padding:16px 20px;display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end">
+<div style="flex:1 1 160px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-fst" class="lbl">Status</label><select id="aw-fst" class="inp" onChange="{{awSetSt}}"><sc-for list="{{awStOpts}}" as="o" hint-placeholder-count="3"><option value="{{o.value}}" selected="{{o.selected}}">{{o.label}}</option></sc-for></select></div>
+<div style="flex:1 1 160px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-fsev" class="lbl">Severity</label><select id="aw-fsev" class="inp" onChange="{{awSetSev}}"><sc-for list="{{awSevOpts}}" as="o" hint-placeholder-count="4"><option value="{{o.value}}" selected="{{o.selected}}">{{o.label}}</option></sc-for></select></div>
+<div style="flex:2 1 280px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-frule" class="lbl">Rule</label><select id="aw-frule" class="inp" onChange="{{awSetRule}}"><sc-for list="{{awRuleOpts}}" as="o" hint-placeholder-count="6"><option value="{{o.value}}" selected="{{o.selected}}">{{o.label}}</option></sc-for></select></div>
+</div>
+<sc-if value="{{awSelShow}}" hint-placeholder-val="{{false}}">
+<div id="aw-sel" class="card pad" style="display:flex;flex-direction:column;gap:10px">
+<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between"><h2 class="h2">{{awSelHead}}</h2><span class="chip" style="{{awSelSevStyle}}">Selected entry</span></div>
+<div class="mono" style="font-size:12px">{{awSelLine}}</div>
+<div style="font-weight:500">{{awSelWhy}}</div>
+<div class="muted" style="font-size:13px">What changed: {{awSelChange}}</div>
+<sc-if value="{{awSelOpen}}" hint-placeholder-val="{{false}}">
+<div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end">
+<div style="flex:1 1 220px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-disp" class="lbl">Disposition</label><select id="aw-disp" class="inp" onChange="{{awSetDisp}}"><sc-for list="{{awDispOpts}}" as="o" hint-placeholder-count="3"><option value="{{o.value}}" selected="{{o.selected}}">{{o.label}}</option></sc-for></select></div>
+<div style="flex:1 1 180px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-dev" class="lbl">Deviation for a finding</label><input id="aw-dev" type="text" class="inp" placeholder="DEV-2026-0141" value="{{awDevVal}}" onChange="{{awSetDev}}"></div>
+<div style="flex:3 1 100%;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-note" class="lbl">Justification with the evidence, or the finding</label><input id="aw-note" type="text" class="inp" placeholder="Planned weekend maintenance under CC-2026-0148, confirmed in the shift log" value="{{awNoteVal}}" onChange="{{awSetNote}}"></div>
+</div>
+<div><button type="button" class="btnp" onClick="{{awDispose}}">Sign the disposition</button></div>
+</sc-if>
+<sc-if value="{{awSelDoneShow}}" hint-placeholder-val="{{false}}"><div style="padding:10px 14px;border-radius:8px;background:#F2F8F6;font-size:13px">{{awSelDone}}</div></sc-if>
+</div>
+</sc-if>
+<div class="card pad">
+<div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:baseline"><h2 class="h2">Unusual entries, newest first</h2><div class="muted" style="font-size:13px">{{awFlgCount}}</div></div>
+<sc-if value="{{awFlgNone}}" hint-placeholder-val="{{false}}"><div class="muted" style="padding:12px 0">No unusual entries match the filters.</div></sc-if>
+<div style="overflow-x:auto"><div style="min-width:960px;display:flex;flex-direction:column">
+<sc-for list="{{awFlgRows}}" as="f" hint-placeholder-count="5">
+<button type="button" class="rowbtn" style="{{f.box}}" onClick="{{f.go}}"><div style="flex:1 1 100%;display:flex;gap:16px;align-items:flex-start;font-size:13px;text-align:left">
+<div class="mono" style="flex:0 0 140px;font-size:12px">{{f.when}}</div>
+<div style="flex:0 0 130px;font-weight:500">{{f.who}}</div>
+<div class="mono" style="flex:0 0 130px;font-size:12px">{{f.rec}}</div>
+<div style="flex:0 0 80px"><span class="chip" style="{{f.sevStyle}}">{{f.sev}}</span></div>
+<div style="flex:1 1 300px;min-width:0"><div style="font-weight:500">{{f.rule}}</div><div>{{f.why}}</div><div class="muted" style="font-size:12px">{{f.by}}</div></div>
+<div style="flex:0 0 150px"><span class="chip" style="{{f.stStyle}}">{{f.status}}</span></div>
+</div></button>
+</sc-for>
+</div></div>
+</div>
+</div>
+</sc-if>
+<sc-if value="{{awIsRev}}" hint-placeholder-val="{{false}}">
+<div style="display:flex;flex-direction:column;gap:24px">
+<div class="card pad" style="display:flex;flex-direction:column;gap:12px">
+<h2 class="h2">Sign a periodic audit trail review</h2>
+<div class="muted" style="font-size:13px">A QA approver reviews the audit trail of all modules or of one module for a period that follows on from the last review, with no gap. Every unusual entry in the period must be dispositioned first. The outcome is set by the dispositions: findings raised as a deviation, or no unexplained entries. Reviews are due at least every 30 days (EU GMP Annex 11 section 9, PIC/S PI 041-1, MHRA GxP data integrity guidance).</div>
+<div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end">
+<div style="flex:1 1 220px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-rscope" class="lbl">Scope</label><select id="aw-rscope" class="inp" onChange="{{awSetScope}}"><sc-for list="{{awScopeOpts}}" as="o" hint-placeholder-count="6"><option value="{{o.value}}" selected="{{o.selected}}">{{o.label}}</option></sc-for></select></div>
+<div style="flex:1 1 160px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-rfrom" class="lbl">From</label><input id="aw-rfrom" type="date" class="inp" value="{{awRFrom}}" onChange="{{awSetRFrom}}"></div>
+<div style="flex:1 1 160px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-rto" class="lbl">To</label><input id="aw-rto" type="date" class="inp" value="{{awRTo}}" onChange="{{awSetRTo}}"></div>
+</div>
+<div class="muted" style="font-size:13px">{{awRLast}}</div>
+<sc-if value="{{awRPrevShow}}" hint-placeholder-val="{{false}}">
+<div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px"><sc-for list="{{awRPrev}}" as="k" hint-placeholder-count="5"><div style="padding:10px 14px;border:1px solid #DDE5E2;border-radius:8px;min-width:0"><div class="muted" style="font-size:12px">{{k.label}}</div><div style="font-size:22px;font-weight:600;font-variant-numeric:tabular-nums">{{k.value}}</div></div></sc-for></div>
+<div id="aw-rout" style="padding:10px 14px;border-radius:8px;font-weight:500;{{awROutStyle}}">{{awROut}}</div>
+</sc-if>
+<div style="display:flex;flex-direction:column;gap:4px"><label for="aw-rnote" class="lbl">What was reviewed and found</label><input id="aw-rnote" type="text" class="inp" placeholder="All entries of the period read; refused actions and access changes explained" value="{{awRNoteVal}}" onChange="{{awSetRNote}}"></div>
+<div><button type="button" class="btnp" onClick="{{awRSign}}">Sign the audit trail review</button></div>
+</div>
+<div class="card" style="padding:12px 20px"><h2 class="h2" style="padding:8px 0">Review status by scope</h2>
+<sc-for list="{{awDueRows}}" as="r" hint-placeholder-count="4"><button type="button" class="rowbtn" style="{{r.box}}" onClick="{{r.go}}"><div style="flex:1 1 100%"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><span style="font-weight:500">{{r.id}}</span><span class="chip" style="{{r.style}}">{{r.status}}</span></div><div class="muted" style="font-size:13px">{{r.line}}</div></div></button></sc-for>
+</div>
+<div class="card pad" style="display:flex;flex-direction:column;gap:6px"><h2 class="h2">Signed audit trail reviews</h2>
+<sc-for list="{{awRevRows}}" as="r" hint-placeholder-count="3"><div class="row"><div class="mono" style="flex:0 0 110px;font-size:12px">{{r.id}}</div><div style="flex:1 1 360px;min-width:0;font-size:13px"><div style="font-weight:500">{{r.line}}</div><div class="muted">{{r.who}}. {{r.note}}</div></div><div style="flex:0 0 110px"><span class="chip" style="{{r.style}}">{{r.status}}</span></div></div></sc-for>
+</div>
+</div>
+</sc-if>
+<sc-if value="{{awIsRules}}" hint-placeholder-val="{{false}}">
+<div style="display:flex;flex-direction:column;gap:24px">
+<div class="card pad" style="display:flex;flex-direction:column;gap:6px"><h2 class="h2">Detection rules</h2>
+<div class="muted" style="font-size:13px">The rules are applied to every entry each time the trail is shown. Thresholds, severity and on or off are changed only by a QA approver, with a reason and an electronic signature; each change makes a new version of the rule.</div>
+<div style="overflow-x:auto"><div style="min-width:900px">
+<div class="lbl" style="display:flex;gap:16px;padding:10px 0;font-weight:500"><div style="flex:0 0 70px">Rule</div><div style="flex:1 1 380px">What is flagged</div><div style="flex:0 0 80px">Severity</div><div style="flex:0 0 60px">Status</div><div style="flex:0 0 70px">Found now</div><div style="flex:0 0 220px">Version</div></div>
+<sc-for list="{{awRuleRows}}" as="r" hint-placeholder-count="10"><div style="display:flex;gap:16px;padding:10px 0;border-top:1px solid #EAEFEC;font-size:13px;align-items:flex-start"><div class="mono" style="flex:0 0 70px;font-size:12px">{{r.id}}</div><div style="flex:1 1 380px;min-width:0"><div style="font-weight:500">{{r.name}}</div><div class="muted">{{r.text}}</div></div><div style="flex:0 0 80px"><span class="chip" style="{{r.sevStyle}}">{{r.sev}}</span></div><div style="flex:0 0 60px"><span class="chip" style="{{r.onStyle}}">{{r.on}}</span></div><div style="flex:0 0 70px;font-variant-numeric:tabular-nums">{{r.hits}}</div><div class="muted" style="flex:0 0 220px;font-size:12px">{{r.ver}}</div></div></sc-for>
+</div></div>
+</div>
+<div class="card pad" style="display:flex;flex-direction:column;gap:12px"><h2 class="h2">Change a rule</h2>
+<div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end">
+<div style="flex:2 1 300px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-gid" class="lbl">Rule</label><select id="aw-gid" class="inp" onChange="{{awSetRId}}"><sc-for list="{{awRIdOpts}}" as="o" hint-placeholder-count="6"><option value="{{o.value}}" selected="{{o.selected}}">{{o.label}}</option></sc-for></select></div>
+<sc-if value="{{awGShow}}" hint-placeholder-val="{{false}}">
+<div style="flex:0 1 110px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-gon" class="lbl">Status</label><select id="aw-gon" class="inp" onChange="{{awSetGOn}}"><sc-for list="{{awGOnOpts}}" as="o" hint-placeholder-count="2"><option value="{{o.value}}" selected="{{o.selected}}">{{o.label}}</option></sc-for></select></div>
+<div style="flex:0 1 130px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-gsev" class="lbl">Severity</label><select id="aw-gsev" class="inp" onChange="{{awSetGSev}}"><sc-for list="{{awGSevOpts}}" as="o" hint-placeholder-count="3"><option value="{{o.value}}" selected="{{o.selected}}">{{o.label}}</option></sc-for></select></div>
+</sc-if>
+<sc-if value="{{awGHasN}}" hint-placeholder-val="{{false}}"><div style="flex:0 1 110px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-gn" class="lbl">Count</label><input id="aw-gn" type="text" class="inp" value="{{awGN}}" onChange="{{awSetGN}}"></div></sc-if>
+<sc-if value="{{awGHasM}}" hint-placeholder-val="{{false}}"><div style="flex:0 1 130px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-gm" class="lbl">Within minutes</label><input id="aw-gm" type="text" class="inp" value="{{awGM}}" onChange="{{awSetGM}}"></div></sc-if>
+<sc-if value="{{awGHasH}}" hint-placeholder-val="{{false}}"><div style="flex:0 1 120px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-gfrom" class="lbl">Work starts</label><input id="aw-gfrom" type="text" class="inp" placeholder="07:00" value="{{awGFrom}}" onChange="{{awSetGFrom}}"></div><div style="flex:0 1 120px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-gto" class="lbl">Work ends</label><input id="aw-gto" type="text" class="inp" placeholder="20:00" value="{{awGTo}}" onChange="{{awSetGTo}}"></div><div style="flex:0 1 130px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-gwk" class="lbl">Flag weekends</label><select id="aw-gwk" class="inp" onChange="{{awSetGWk}}"><sc-for list="{{awGWkOpts}}" as="o" hint-placeholder-count="2"><option value="{{o.value}}" selected="{{o.selected}}">{{o.label}}</option></sc-for></select></div></sc-if>
+</div>
+<div style="display:flex;flex-direction:column;gap:4px"><label for="aw-gwhy" class="lbl">Reason for the change</label><input id="aw-gwhy" type="text" class="inp" placeholder="Second shift works to 22:00 from January, approved in CC-2026-0151" value="{{awGWhyVal}}" onChange="{{awSetGWhy}}"></div>
+<div><button type="button" class="btnp" onClick="{{awGSave}}">Sign the rule change</button></div>
+</div>
+<div class="card pad" style="display:flex;flex-direction:column;gap:6px"><h2 class="h2">Rule history</h2>
+<sc-for list="{{awRuleHist}}" as="h" hint-placeholder-count="3"><div class="row"><div class="mono" style="flex:0 0 130px;font-size:12px">{{h.when}}</div><div style="flex:0 0 140px;font-weight:500">{{h.who}}</div><div style="flex:1 1 300px;min-width:0;font-size:13px">{{h.text}}</div></div></sc-for>
+</div>
+</div>
+</sc-if>
+<sc-if value="{{awIsRpt}}" hint-placeholder-val="{{false}}">
+<div style="display:flex;flex-direction:column;gap:24px">
+<div class="card pad" style="display:flex;flex-direction:column;gap:12px">
+<h2 class="h2">Audit trail report</h2>
+<div class="muted" style="font-size:13px">A controlled report of the audit trail for a scope and period: summary, entries by action and by module, unusual entries with their disposition, the reviews that cover the period, the entries and the detection rules used. It needs the Export permission, the purpose, your login ID and password, and it is recorded in the download register with its SHA-256 checksum.</div>
+<div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end">
+<div style="flex:1 1 200px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-pscope" class="lbl">Scope</label><select id="aw-pscope" class="inp" onChange="{{awSetPScope}}"><sc-for list="{{awPScopeOpts}}" as="o" hint-placeholder-count="6"><option value="{{o.value}}" selected="{{o.selected}}">{{o.label}}</option></sc-for></select></div>
+<div style="flex:1 1 150px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-pfrom" class="lbl">From</label><input id="aw-pfrom" type="date" class="inp" value="{{awPFrom}}" onChange="{{awSetPFrom}}"></div>
+<div style="flex:1 1 150px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-pto" class="lbl">To</label><input id="aw-pto" type="date" class="inp" value="{{awPTo}}" onChange="{{awSetPTo}}"></div>
+<div style="flex:1 1 220px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-pinc" class="lbl">Entries</label><select id="aw-pinc" class="inp" onChange="{{awSetPInc}}"><sc-for list="{{awPIncOpts}}" as="o" hint-placeholder-count="2"><option value="{{o.value}}" selected="{{o.selected}}">{{o.label}}</option></sc-for></select></div>
+</div>
+<div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end">
+<div style="flex:1 1 260px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-pfmt" class="lbl">Format</label><select id="aw-pfmt" class="inp" onChange="{{awSetPFmt}}"><sc-for list="{{awPFmtOpts}}" as="o" hint-placeholder-count="3"><option value="{{o.value}}" selected="{{o.selected}}">{{o.label}}</option></sc-for></select></div>
+<div style="flex:1 1 220px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-ppur" class="lbl">Purpose</label><select id="aw-ppur" class="inp" onChange="{{awSetPPur}}"><sc-for list="{{awPPurOpts}}" as="o" hint-placeholder-count="5"><option value="{{o.value}}" selected="{{o.selected}}">{{o.label}}</option></sc-for></select></div>
+<div style="flex:1 1 160px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-pid" class="lbl">Login ID</label><input id="aw-pid" type="text" class="inp" autocomplete="off" value="{{awPIdVal}}" onChange="{{awSetPId}}"></div>
+<div style="flex:1 1 160px;min-width:0;display:flex;flex-direction:column;gap:4px"><label for="aw-ppw" class="lbl">Password</label><input id="aw-ppw" type="password" class="inp" autocomplete="off" onChange="{{awSetPPw}}"></div>
+</div>
+<div><button type="button" class="btnp" onClick="{{awPGo}}">Generate the audit trail report</button></div>
+</div>
+<div class="card pad" style="display:flex;flex-direction:column;gap:6px"><h2 class="h2">Audit trail reports downloaded</h2>
+<sc-if value="{{awDlNone}}" hint-placeholder-val="{{false}}"><div class="muted">No audit trail report has been downloaded yet.</div></sc-if>
+<sc-for list="{{awDlRows}}" as="d" hint-placeholder-count="2"><div class="row"><div class="mono" style="flex:0 0 120px;font-size:12px">{{d.id}}</div><div style="flex:1 1 360px;min-width:0;font-size:13px"><div style="font-weight:500">{{d.line}}</div><div class="muted">{{d.file}}</div></div></div></sc-for>
+</div>
+</div>
+</sc-if>

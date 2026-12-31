@@ -1,0 +1,291 @@
+# eQMS database: design summary (November 2026, updated December 2026)
+
+Full specification: [eQMS Database Design Specification](https://claude.ai/artifact/D6byWyHb53XrCLm3z2ZWrF). The data dictionary (eQMS_data_dictionary.xlsx) and the server package (eqms-server.zip) are on the eQMS Downloads page.
+
+## Decision
+eQMS stores every record as its own row with a version, the user and time of the last change, and its history. The same record store design runs in three places:
+
+| Mode | For | Storage | History |
+|---|---|---|---|
+| Hosted link | UAT and pilot team | Shared storage of the hosted page, one doc per record | Version and last change |
+| Downloaded file | One person, demos | Browser IndexedDB on that PC | Every earlier version |
+| Production server | Whole site, validated use | Microsoft SQL Server, eqms.record_store (system-versioned) | Every earlier version |
+
+## Production database (SQL Server 2016 SP1+)
+- `eqms.record_store`: one row per record or audit trail entry. It is system-versioned, so earlier versions go to `record_store_history`, and DELETE is refused by a trigger.
+- `eqms.api_write_log`, `eqms.api_session_log` and `eqms.api_mail_log` are append-only. The mail log records who emailed sign-in details to which login and address, and whether the mail server accepted it. It never stores the message text or the password.
+- There are 95 relational views: 89 module collections plus `audit_trail`, `e_signatures`, `record_history`, `master_values`, `record_versions` and `v_open_records`.
+  - Examples of module views: `users` (with email, joining date and temporary access end date), `password_reset_requests`, `oos_results`, `control_samples`, `batch_records`, `material_lots`, `process_orders`, `equipment_cleaning_status`, `file_store`, `action_items`, `effectiveness_verifications`.
+  - No view has a password column.
+- Database roles:
+  - `eqms_api`: read, insert and update; no delete.
+  - `eqms_reader` and `eqms_auditor`: read only.
+- The server (Node.js 22):
+  - signs users in against the stored password hashes
+  - locks a login after 5 failures for 15 minutes
+  - refuses sign-in before the joining date and after the temporary password has expired
+  - issues 8-hour signed sessions
+  - checks the version on every write; the later of two simultaneous saves is refused and the user is told
+  - takes "forgot your password" requests from the sign-in page (`POST /api/reset-request`) with the same answer for every login ID, a limit of 3 per login ID per day and 10 per hour per computer
+  - optionally emails sign-in details through SMTP (`EQMS_SMTP_*`); only the super administrator can send
+  - optionally receives process orders from SAP or another ERP (`POST /api/erp/process-orders`, key `EQMS_ERP_KEY`); writes are logged as `(erp)`
+  - optionally runs the AI assistant's brain (`POST /api/agent/llm`, key `ANTHROPIC_API_KEY`) and emails AI reminders (`POST /api/agent/notify`)
+
+## Action items at every stage and effectiveness verification after closure (from 23 December 2026, build b69)
+**Change control**
+- **Action items at every stage.** An action item can be added at every open stage, and also after closure while the effectiveness verification is open.
+  - At change owner review only the change owner adds items. At every later stage the change owner or a QA approver adds them.
+  - Items added before the plan is approved (change owner review, initial QA review) are approved with the plan, as before.
+- **Approval of items added after the plan.** An item added after the plan was approved is *proposed* (flags `prop`, `ph`, `pBy`, `pOn`, and `post` when added after closure). The proposal is signed Authored and submitted.
+  - A QA approver approves it with "Approved for use", or rejects it with "Reviewed and returned" (`ap` or `rej` on the item). The approver cannot be the proposer, the initiator or the change owner. Only the proposer is barred from rejecting.
+  - A proposed item cannot be recorded as done.
+  - An item approved at the post-implementation review or at QA closure takes the change back to implementation.
+  - Rejected items no longer count: when the last open item is rejected in implementation, the change moves on to the post-implementation review.
+- **Interlocks.**
+  - The post-implementation review cannot be signed Effective while an item is open or waiting for approval.
+  - QA closure is refused while an item is open or waiting for approval.
+  - Rejected items are skipped in the linked-record checks.
+- **Effectiveness verification after closure (`ev` on the change).** At QA closure the QA approver chooses Required or Not required.
+  - **Not required:** allowed for minor changes only, with a justification of at least 20 characters.
+  - **Required:** the QA approver sets a due date within 24 months and a verifier, who cannot be the person closing. The criterion is the one from the impact assessment.
+  - **Recording:** after closure the verifier records the result on or after the due date (Performed and recorded), with evidence of at least 20 characters. "Not effective" needs an existing CAPA, or a change control other than this one, as follow-up.
+  - **Approval:** a QA approver who is not the verifier, the initiator or the change owner approves it (Approved for use) or returns it (Reviewed and returned). The final status is "Verified effective" or "Verified not effective, follow-up …".
+  - Open post-closure items block both the recording and the approval. After approval no more items can be added.
+  - Changes closed before 23 December 2026 show "Not planned". The example change CC-2026-0139 has a verification due 14 Jan 2027.
+- **Dashboard and reports.**
+  - New tiles: Actions waiting for approval, and Effectiveness verifications due.
+  - Needs attention lists items waiting for approval, overdue verifications, and verifications waiting for QA.
+  - The register (cc1) has an "Effectiveness verification after closure" column. The action items report (cc2) has "Added" and "Approved" columns.
+
+**Other modules: one shared panel (`axVals`, collections `axAct` and `axEff`)**
+- **Where it appears.** "Action items of <record>" appears in Deviations, Investigations, CAPA, OOS, OOT and OOL, Laboratory investigations, Complaints and Recalls. Each item is numbered ACT-yyyy-nnnn and runs Proposed → Approved → Done → Verified, or Rejected.
+  - **Propose:** anyone internal with Raise, Execute, Review or QA approver permission, signed Authored and submitted.
+  - **Approve or reject:** a QA approver who did not propose the item. The item's owner cannot approve it either.
+  - **Done:** only the owner, with evidence of at least 10 characters and an optional linked record (Performed and recorded).
+  - **Verify:** a QA approver who is not the owner ("Verified, data is accurate and complete"). A QA approver can also return a done item to its owner.
+- **Closure interlock (`axOpenMsg`).** Items that are proposed, approved or done but not verified block the closing step of the host module:
+  - Deviations: Verify and close
+  - Investigations: Approve as QA
+  - CAPA: Record effective and close
+  - OOS: QA final decision
+  - OOT and OOL, and Laboratory investigations: Close
+  - Complaints: Close
+  - Recalls: added to the list of closure gaps
+- **Effectiveness verification after closure (EFV-yyyy-nnnn).** Available in Deviations, Investigations, OOS, OOT and OOL, Laboratory investigations and Complaints. CAPA keeps its own effectiveness check stage, and recalls keep their consignee checks.
+  - A QA approver plans the verification (criterion of at least 15 characters, due date within 24 months, a verifier who is not the planner) or records that none is needed (justification of at least 20 characters).
+  - The verifier records the result on or after the due date. "Not effective" needs an existing CAPA, change control, deviation or investigation as follow-up.
+  - A QA approver who is not the verifier approves or returns it. Open items block recording, approval and "not needed".
+- **Signatures.** Every step signs at the step with the meaning bound to it. The module message carries the manifestation, and the signature is written to the signature log, signed once (`es2nd` bypass of the legacy message check).
+- **Reports:** "Action items in all modules" (ax1) and "Effectiveness verifications after closure" (ax2), in the Quality events group.
+- **SQL:** 95 views, with the new `action_items` and `effectiveness_verifications`. `change_controls` gains the effectiveness_* columns.
+- **Tests and UAT:** pw_b69 (84 checks); UAT has 25 new cases (1,241 in total).
+
+## Document visibility (decided 23 December 2026)
+- **Effective documents (SOPs and every other type) are visible to everyone**, including viewer-only and external accounts: View, Download PDF and Open file.
+- **Other versions** (draft, in review, approved and in training, obsolete) are shown only to the people who work on documents: Raise, Review, QA approval, Document controller, Edit or administrator permissions. The trainees of an approved version also see that version.
+- Viewer-only and external accounts see a note instead of the buttons: "Effective documents are shown to everyone; other versions only to the people who work on documents."
+- Comparison lists only the versions the person may see. The AI assistant follows the same rule (`dcDraftOk`).
+
+## Fixes from the tester session (23 December 2026)
+All defects found in the tester session of 19 December 2026 are fixed (builds b67 and b68, test suite pw_b67 with 43 checks, 16 UAT cases).
+- **eBMR second-person check in the same session:** the checker's own login and password are the signature. The performer is no longer asked to sign "Checked, data is accurate and complete". The record message carries the checker's manifestation; the signature log names the checker only.
+- **Signature meaning bound to the step:** the panel offers only the meaning of the step. DMS: author stage "Authored and submitted", review stage "Reviewed and found suitable", approval "Approved for use", Make effective "Released, made effective after training". Any other meaning is refused (`esNeed` on the change, checked again when the held change is replayed).
+- **Trainee who left:** the training coordinator (permission `trainMgmt`) can withdraw an open training assignment with a reason (at least ten characters), signed. The record shows Withdrawn (`void`: by, date, reason) and no longer counts as pending. Make effective names inactive trainees and says how to clear them.
+- **Scanned PDFs:** if either version has no readable text, the comparison is refused ("not reported as the same") and the refusal is logged.
+- **Document visibility:** see "Document visibility" above.
+- **Telugu, Chinese, ₹ and other characters in PDFs:** headings and paragraphs with characters outside the standard PDF font are drawn as pictures of the line, with an invisible Unicode text layer, so search, copy and comparison read the real characters. Table cells still show "?". The shaping of Indic scripts depends on the fonts installed on the PC (Windows: Nirmala UI or Gautami).
+- **Password-protected PDFs:** refused at upload when a password is needed to open them; PDFs with only an owner password are accepted.
+- **Plain messages:** damaged or protected PDFs in the viewer, the comparison and the converter are explained in plain words.
+- **Cancel keeps the form:** cancelling a signature (button or Escape) restores what the person had typed in the form, including a chosen file.
+- **Keyboard and screen readers:** the viewer and the comparison are marked `aria-modal`, the focus moves to Close when they open, Escape closes them (and cancels a signature panel) and the focus returns to the button that opened them. The signature panel opens with the cursor in the password field, and Enter signs.
+- **Phones:** the comparison details fit a 390 px screen.
+- **Master record builder:** each change is still signed (the rule chosen on 15 December). Signing is now one step: type the password and press Enter.
+
+## AI assistant: agentic, four-layer architecture (from 22 December 2026)
+Built inside eQMS (Work, AI assistant) after the "Agentic AI Architecture" diagram. Tabs: Assistant, Knowledge, Tools, Governance, Runs report, Architecture. The earlier "AI agents" page (static suggestion agents) is unchanged.
+- **Brains:** Claude in the hosted app (artifact `sample` capability, asked on the first request, default tier, no cache); Claude through the eQMS server (`/api/agent/llm`; the key stays on the server; model `EQMS_AI_MODEL`, default `claude-sonnet-5-5`); built-in planner (rules, hybrid search and statistics, deterministic) in the downloaded file. If Claude is refused or fails, the built-in planner answers ("Answered (fallback)") and a refused Claude is not asked again.
+- **Layer 1, access, security and governance:**
+  - one entry point for every request; the assistant acts only as the signed-in person, and every tool checks that person's permission (view, edit, raise)
+  - rate limit per person per hour (default 30) and tool calls per request (default 8); the server also limits AI calls per account (`EQMS_AI_RATE`)
+  - request validation (length, default 2000 characters), prompt-injection patterns, GMP decisions refused (approve, sign, release, make effective, close, delete, audit trail changes, acting in another person's name)
+  - redaction of passwords, email addresses, phone numbers, Aadhaar, PAN and card-like numbers in requests, records sent to Claude, answers and logs; password hashes and binary fields are never indexed
+  - output check: a claim that a GMP action was done is removed; answers are shown as text, never markup
+  - audit trail module "AI assistant": every request (person, brain, status, guardrail, tools, reminders, drafts, facts saved). Settings and tool registry changes are signed. Requests, reminders and memory are not GMP records and are not signed.
+  - identity: eQMS accounts; SSO (OIDC, SAML, OAuth2) in front of `/api/session` on the server
+- **Layer 2, orchestration:** conversations per person (`agSess`, AGS numbers); the ReAct loop Perceive, Think, Decide, Act, Learn recorded for each request (`agRuns`, AGR numbers) with plan, trace, tool calls, sources, time and feedback; planner / task decomposer; memory: short-term (last turns), long-term (facts the person asked to keep, `agMem`), episodic (earlier requests), semantic (the index).
+- **Layer 3, data and knowledge:** ingestion of every module's records (sbCatalog collections) and, on request, the text of the PDF renditions of effective documents; cleaning, chunking (900 characters, 150 overlap), 384-dimension hashed embeddings, metadata (module, status, department, date); hybrid search = vector similarity + BM25 keywords + metadata filters, exact IDs first; knowledge graph of records that name each other (deviation, investigation, CAPA, change control, document, training). Document versions follow the document visibility rule; user accounts are shown only to administrators. Vector store: local index now; adapter setting for pgvector, Pinecone, Weaviate, Qdrant or Milvus (keys on the server).
+- **Layer 4, tools (registry of 14, versioned, enable/disable signed by an administrator with Configure):**
+  - Read: search_knowledge, get_record, list_open_items, count_records, record_links, document_versions, erp_process_orders, run_calculation (calculator sandbox, no code run), recall_memory
+  - Prepare (person reviews and signs): draft_record_note (added to the record history only with the reviewer's e-signature), draft_change_request (opens the New change request form, submitted in the normal signed way), draft_email (opened in the person's mail program)
+  - Act (low risk, no GMP record): create_reminder (in-app, `agRem`, AGN numbers; emailed by the server when mail and an address exist), save_memory
+  - No tool exists to approve, sign, release, close, delete or change the audit trail.
+- **Tests:** pw_b66 (74 checks), pw_b66c (Claude in the hosted app, simulated, 16), pw_b66s (server with a mock AI service, 10), api_test (35 including 9 for the AI endpoints). UAT: 42 cases, module "AI assistant".
+
+## Uploaded files and record numbers (fixed 12 December 2026)
+- **File contents:** every uploaded file is kept in the record store in parts of 192 KB (collection `fsBin`; view `file_store` lists file, part, size and SHA-256). This covers attachments, DMS documents, vendor documents, deviation and investigation files, and equipment printout scans. Before this fix only the file name was kept, or the file was held in memory until the page closed.
+- **Integrity:** the SHA-256 is checked every time a file is opened, and a damaged file is refused.
+- **Upload checks:**
+  - 20 MB limit per file (10 MB for vendor documents)
+  - the file's content must match its type; programs are refused even when renamed
+  - empty files and duplicates (same SHA-256) are refused
+  - PDFs that need a password to open are refused (from 23 December 2026)
+- **Server saves:** large saves are sent to the server in batches of about 6 MB.
+- **Files from before the fix:** files added before 12 December 2026 have no stored content and must be attached again.
+- **Record numbers:** numbers carry the current year and start again at 0001 each year, for example DEV-2027-0001. 2026 numbering continues unchanged.
+
+## DMS: effective only after training, by the QA Document controller (from 19 December 2026)
+- **Final approval no longer makes a version effective.** The version becomes "Approved, training in progress" (flag `apv` on the document version: date, approver, enclosures approved with it). It has no effective date, and the current version stays effective.
+- **Training at approval:** read and understood training (Document reading) is assigned at approval to the people of the department, other than the author, due in 14 days. Document types with training switched off need none. The training coordinator can withdraw an assignment with a reason (for example a person who left); a withdrawn assignment no longer blocks Make effective.
+- **Make effective: only QA.** Only a Document controller (permission `docControl`) who belongs to Quality Assurance can make the version effective, with an electronic signature whose meaning must be "Released, made effective after training". Document controllers of other departments (for example QC or Regulatory Affairs) are refused.
+  - Interlocks: blocked while any assigned training is not completed (the count and the names pending are shown, and inactive trainees are named); the author cannot make their own version effective; enclosures approved with an SOP have no Make effective of their own.
+  - At that moment the effective date is set, the earlier version and enclosure versions become obsolete, and enclosures approved with the SOP become effective with it. The history and the audit trail name the Document controller and the training count (`effBy` on the version).
+- **Locked after approval:** an approved version cannot be signed again or returned to the author.
+- **Display:** the document card lists every trainee with Pending or Completed and n of N completed. The stage bar shows Effective as "QA Document controller, after training". The status is shown in Documents and the Library: "Approved, training in progress", "Approved, ready to be made effective" or "Approved, effective with <SOP>".
+
+## PDF renditions, in-app viewer and version comparison (from 15 December 2026)
+- **Rendition at upload:** each uploaded Word (DOCX), Excel (XLSX), PowerPoint (PPTX), CSV, text or image file is converted to PDF in the browser when it is uploaded.
+  - The rendition is stored beside the original in `fsBin`, as file `<file id>-PDF`.
+  - Its parts carry the source file (`src`), how it was converted (`cv`), the page count (`pg`) and its own SHA-256.
+  - The original stays unchanged and remains the master record.
+  - PDFs are shown as uploaded.
+  - Old .doc, .xls, .msg, ZIP and TIFF files cannot be converted in the browser; the viewer says so and offers the original for download.
+- **Viewer:** documents open inside eQMS without a download; effective documents for everyone, other versions as set out in "Document visibility".
+  - Pages are drawn by pdf.js 3.11.174, which is embedded in eQMS.html and loaded from cdnjs in the design canvas.
+  - The viewer offers page navigation, zoom, status chips, a DRAFT or OBSOLETE watermark and an on-screen stamp ("viewed by … on …, uncontrolled if printed").
+  - Both SHA-256 values are checked before a page is shown, and a damaged rendition is refused.
+  - Views are kept in the access log (collection `pvLog`), which is shown in the Library Access log tab and on the Document file card.
+- **Version comparison:** two versions of the same document number can be compared in Documents and in the Library.
+  - The comparison is made on the text of the PDF renditions, line by line, with changed words marked.
+  - Version details are shown side by side, with counts of lines added, removed, changed and unchanged.
+  - A PDF comparison report can be downloaded.
+  - Comparisons and report downloads are recorded in the audit trail.
+  - Layout, fonts and pictures are not compared; scanned (image-only) PDFs cannot be compared and are not reported as the same.
+- **Example records:** DMS example records have no file. For them the viewer generates example content, marked as not controlled, so that viewing and comparing can be tried.
+
+## PDF converter and automatic Word-to-PDF (from 19 December 2026)
+- **PDF converter page** (Document control, PDF converter): a free converter that runs in the browser, for every role.
+  - Word, Excel, PowerPoint, CSV, text and image files are converted to PDF automatically as soon as they are added. Automatic conversion can be turned off.
+  - Converted files can be viewed, downloaded as PDF, combined into one PDF in a chosen order, or saved as PNG pictures of their pages (ZIP).
+  - Files are not sent to a server and are not stored in eQMS. Conversions are listed in the conversion log (`pvLog`); downloads and combinations are recorded in the audit trail.
+  - Interlocks: up to 20 files at a time, 20 MB each; old .doc and .xls files, programs, empty files and duplicates are refused with the reason.
+  - No signature is needed, because no record changes.
+- **Word to PDF in the DMS:** a Word file attached to a document is converted to PDF automatically at upload. The record message and the document history say so.
+- **Download PDF** on a document version gives `NUM_vVER.pdf`:
+  - the converted content
+  - a footer on every page with the document, the status, who made the PDF and the date, time and time zone
+  - a DRAFT, NOT FOR USE (or OBSOLETE) watermark unless the version is effective; effective versions say "Controlled copy on screen; uncontrolled if printed"
+  - a last page, Document approval record, listing the history and the electronic signatures
+  - The download is recorded in the audit trail.
+- **Viewer:** Download PDF gives the PDF made from a Word or other file, beside Download original.
+- **Libraries:** combining and stamping use pdf-lib 1.17.1 (MIT), embedded in eQMS.html and loaded from cdnjs in the design canvas.
+
+## Electronic signatures at every change (from 15 December 2026)
+- **What is signed:** every action that changes a stored record is signed at the step, whoever does it: initiator, reviewer or approver. This includes create, edit, upload, submit, review and approve.
+  - The panel opens at the button or file box that started the action, with the cursor in the password field; Enter signs.
+  - Nothing is saved until the person signs.
+  - Cancel (or Escape) saves nothing and keeps what was typed in the form.
+  - After a wrong password the entries are kept for a retry. Three wrong passwords lock the account (21 CFR 11.300).
+- **Meanings:** steps with a fixed meaning offer only that meaning (for example Approved for use at approval, Reviewed and found suitable at review); another meaning is refused. Other changes preselect Authored and submitted or Performed and recorded, and any listed meaning may be chosen.
+- **Second person in the same session (eBMR):** the checker's own login and password are the signature; the performer does not sign it.
+- **Manifestation:** "Signed electronically by <name> on <dd Mon yyyy hh:mm:ss> (UTC+hh:mm): <meaning>." This appears in the record message and the audit trail. The signature log keeps the name, the meaning, the date and time with seconds and the time zone.
+- **Not signed:** reading, viewing, comparing, converting to PDF, favourites, reports and AI assistant requests, reminders and memory need no signature, because nothing in a GMP record changes. They are in the audit trail.
+
+## User access (from November 2026)
+- New joinee: the joining date is chosen when the login ID is created, up to 180 days ahead.
+- Temporary password: generated or entered by the super administrator, valid for 1, 3 or 7 days from the joining date. It is shown once and must be changed at the first sign-in.
+- Delivery of sign-in details: copy, the user's own mail program, or the server's email. Including the password is optional.
+- Password reset: the super administrator resets the password with an electronic signature. The open request is closed at the same time.
+
+## OOS investigation (from December 2026)
+The OOS module follows three phases and replaces the earlier Phase I/Phase II flow.
+
+**Phase 1: laboratory investigation**
+1. Analyst raw data review, done by the analyst.
+2. Supervisor review, done by a second person.
+3. Supervised re-analysis, with the number of repeats fixed before testing.
+4. Decision: assignable laboratory error?
+   - Yes: QA closes the OOS as invalidated, with a CAPA.
+
+**Phase 2**
+1. Second analyst review or confirmatory analysis, by a different analyst.
+2. Scientific evaluation.
+3. Decision: does the result comply with the specification?
+   - Yes is allowed only with a proven cause, then QA closes the OOS as invalidated with a CAPA.
+
+**Phase 3**
+1. Full-scale investigation and batch impact. The investigation must first be raised in Investigations.
+2. Decision: resampling required?
+   - Yes: approved by QA and then by the Quality Head, two different people.
+   - No: proceed without resampling.
+
+**Final decision by QA**
+- Outcomes: invalidated, inconclusive (needs a QA risk assessment) or confirmed OOS.
+- No result is ever replaced, averaged or deleted.
+- OOS records made before this change keep their data. Their earlier steps are marked "Recorded before the three-phase workflow".
+
+## Control samples (from December 2026)
+The module follows one lifecycle in date order:
+1. Sample withdrawal from the batch.
+2. Handover by the person who took the sample, and receipt by a second person with a count.
+3. Storage at the label condition, verified by a second person.
+4. Annual inspection of finished products.
+5. Withdrawal for market complaints.
+6. Withdrawal for investigations (OOS, OOT, laboratory investigation, deviation or investigation).
+   - Withdrawals in steps 5 and 6 are approved by QA, issued by the store and closed with the recorded use. A withdrawn unit never goes back to storage.
+7. Destruction after the retention period, by QA with a witness.
+
+## eBMR MES capabilities (from December 2026)
+**Design and setup**
+- No-code master record builder with new step types: acknowledgment (locked), in-process check (interval and number of readings), equipment cleaning record, point-of-use barcode check (dispensing hold time).
+- Material steps can be adjusted for lot potency and weighed on a connected balance. Units must be of the same kind as the material (mass or volume).
+- Any step can run only if a condition on an earlier key is met (for example `A3 > 7.2`); unmet steps are skipped automatically and listed as exceptions.
+- ERP: process orders arrive from SAP (interface, CSV import or manual entry). QA release with a signature creates the executable batch record from the effective master record of the product code and line.
+- Role and training: department, active employee record and training are checked at each step.
+
+**Execution and compliance**
+- Interlocks block execution for overdue calibration or maintenance, a cleaning past its clean hold time, and a full campaign.
+- Equipment status tab with signed cleaning rules (hold time, campaign length).
+- Second-person check in the same session: the checker enters their own login and password; the performer stays signed in and does not sign the check. Wrong passwords count against the checker (locked after 3), and a locked checker cannot sign.
+- Timed steps show a countdown, are blocked before the window opens and flagged after it closes. If the step the window starts from was skipped or not applicable, the window does not apply and the reason is noted. In-process checks flag missed or out-of-limit readings.
+
+**Materials and dispensing**
+- Material lots: receipt into quarantine, QA release with the QC report (LIMS) and potency.
+- FEFO pick list and lot dropdown: only QA-released, in-date lots with stock. Using a later lot needs a reason and is flagged.
+- The target is adjusted by potency.
+- Tare and gross are read from an MT-SICS balance over Web Serial (Chrome or Edge). Typed weights need a reason and a second-person check.
+- Code 128 dispensing labels are scanned at the point of use to confirm batch, material, lot, quantity and hold time.
+
+**Monitoring and release**
+- Review by exception: QA signs the exception review before disposition. There is an exceptions-only view of the steps.
+- A flagged step or an out-of-range yield without a deviation number raises a deviation automatically, and the dashboard alerts supervisors.
+- Per-batch audit trail card.
+- PDF reports: full record, critical parameters, exceptions and yield summary (with ·, °, µ shown correctly).
+- Four new reports: material lots and FEFO, process orders, review by exception, equipment cleaning.
+
+## Open items before GxP use
+1. Run the SQL scripts on SQL Server in IQ. They were tested on SQLite and checked with a T-SQL parser only.
+2. E-signature passwords are checked in the browser. Cover this in the risk assessment, or add server-side verification. The same applies to the same-session second-person check.
+3. The hosted link and the downloaded file are for UAT and demos only. The hosted link uses the browser clock and keeps only the latest version of each row.
+4. Decide by SOP whether temporary passwords may be sent by email, or only the login ID.
+5. Confirm in the OOS SOP:
+   - whether a supervised re-analysis is allowed before an assignable cause is found
+   - who the Quality Head is for resampling approval
+6. The full automated regression suite (about 1,600 checks) was lost with an environment reset in December 2026. Rebuild it before validation.
+7. eBMR MES:
+   - qualify the balance connection (MT-SICS over Web Serial, Chrome or Edge on the dispensing PC) and the barcode scanners
+   - agree the SAP outbound call with the ERP team
+   - validate the clean hold times and campaign lengths entered in eQMS against the cleaning validation
+8. Hosted link: large files are written in many small parts. Check the storage limit of the hosted page before uploading many large files there.
+9. The older automated test suites b46, b47, b49, b50, b51 and b52 no longer match the current screens. Update them before validation.
+10. PDF renditions and converter output simplify layout (fonts, images inside Word files, page setup); lines in other scripts are pictures with a text layer, and table cells in other scripts still show "?". State in the DMS SOP that the original file is the controlled record and the PDF is for reading, comparison and distribution copies only. If exact layout is needed, convert on the server (for example LibreOffice) and qualify that conversion.
+11. Signature at every change: agree in the e-signature SOP which actions are signed and which meanings apply, and train users. The hosted and file modes take the time from the PC clock and time zone; the production server should take the time from the server.
+12. The regression suites sign the "every change" panel automatically through a test-only script (autosign.js); pw_b62 and pw_b67 test signing without it. Keep this script out of any installation.
+13. Effective after training: decide in the DMS SOP who is trained (now the document's department, except the author), when the training coordinator may withdraw an assignment (people who left, long leave), and whether an approved version may be withdrawn before it is effective (today it cannot be returned; it must be made effective and then revised).
+14. Tester session of 19 December 2026: all defects fixed on 23 December 2026 (see "Fixes from the tester session"). Write the document visibility rule (effective documents for everyone; other versions only for the people who work on documents and the trainees) into the DMS SOP.
+15. AI assistant: classify it under EU GMP Annex 22 (draft) and GAMP 5 second edition before use; it is decision support only. Validate the guardrail patterns and the tool registry as configuration; set the intended use, the brain (hosted Claude, server Claude or built-in planner) and the model version in the SOP; decide whether record content may be sent to the AI service (data processing agreement, data residency); monitor the helpful rate and refused tool calls from the Runs report. The built-in hashed embeddings are for evaluation; for production use a qualified embedding model and vector store through the server adapter. The guardrails are pattern based and can miss reworded requests; the real control is that no tool can approve, sign or delete.
+16. Action items and effectiveness verification (b69): write into the change control, deviation and CAPA SOPs:
+    - who may add action items at each stage, and that items added after approval are approved by QA
+    - the default due period of the effectiveness verification by classification (eQMS allows up to 24 months)
+    - when "not required" is acceptable (eQMS allows it for minor changes only)
+    - which follow-up record is expected when a change or event was not effective
+    Change controls closed before 23 December 2026 have no verification planned; decide whether to plan one retrospectively.

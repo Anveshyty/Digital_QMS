@@ -1,0 +1,71 @@
+# eQMS on one host: SQL Server 2022, a one-time job that creates the database, and the eQMS server.
+# Copy .env.example to .env and set the passwords first. Then: docker compose up -d
+# For validated use, run SQL Server on your managed database host instead and keep only the eqms service.
+services:
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-CU16-ubuntu-22.04
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: "${MSSQL_PID:-Developer}"
+      MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:?set MSSQL_SA_PASSWORD in .env}"
+    volumes:
+      - mssql-data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+  dbinit:
+    image: mcr.microsoft.com/mssql/server:2022-CU16-ubuntu-22.04
+    depends_on:
+      mssql:
+        condition: service_healthy
+    environment:
+      MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD}"
+      EQMS_DB_PASSWORD: "${EQMS_DB_PASSWORD:?set EQMS_DB_PASSWORD in .env}"
+    volumes:
+      - ./sql:/sql:ro
+    entrypoint: ["/bin/bash", "/sql/init.sh"]
+    restart: "no"
+  eqms:
+    build: .
+    depends_on:
+      dbinit:
+        condition: service_completed_successfully
+    environment:
+      EQMS_DB: mssql
+      MSSQL_SERVER: mssql
+      MSSQL_DATABASE: eqms
+      MSSQL_USER: eqms_app
+      MSSQL_PASSWORD: "${EQMS_DB_PASSWORD}"
+      MSSQL_ENCRYPT: "true"
+      MSSQL_TRUST_CERT: "true"
+      EQMS_SECRET: "${EQMS_SECRET:?set EQMS_SECRET in .env}"
+      EQMS_SESSION_MINUTES: "${EQMS_SESSION_MINUTES:-480}"
+      EQMS_IDLE_MINUTES: "${EQMS_IDLE_MINUTES:-15}"
+      EQMS_SINGLE_SESSION: "${EQMS_SINGLE_SESSION:-false}"
+      EQMS_MAX_SKEW_SECONDS: "${EQMS_MAX_SKEW_SECONDS:-300}"
+      EQMS_OIDC_ISSUER: "${EQMS_OIDC_ISSUER:-}"
+      EQMS_OIDC_CLIENT_ID: "${EQMS_OIDC_CLIENT_ID:-}"
+      EQMS_OIDC_CLIENT_SECRET: "${EQMS_OIDC_CLIENT_SECRET:-}"
+      EQMS_OIDC_REDIRECT_URI: "${EQMS_OIDC_REDIRECT_URI:-}"
+      EQMS_OIDC_REQUIRE_MFA: "${EQMS_OIDC_REQUIRE_MFA:-false}"
+      EQMS_OIDC_ONLY: "${EQMS_OIDC_ONLY:-false}"
+      EQMS_SMTP_HOST: "${EQMS_SMTP_HOST:-}"
+      EQMS_SMTP_PORT: "${EQMS_SMTP_PORT:-587}"
+      EQMS_SMTP_SECURE: "${EQMS_SMTP_SECURE:-false}"
+      EQMS_SMTP_USER: "${EQMS_SMTP_USER:-}"
+      EQMS_SMTP_PASSWORD: "${EQMS_SMTP_PASSWORD:-}"
+      EQMS_SMTP_FROM: "${EQMS_SMTP_FROM:-}"
+      EQMS_SMTP_TLS_REJECT: "${EQMS_SMTP_TLS_REJECT:-true}"
+      EQMS_ERP_KEY: "${EQMS_ERP_KEY:-}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      EQMS_AI_MODEL: "${EQMS_AI_MODEL:-claude-sonnet-5-5}"
+      EQMS_AI_RATE: "${EQMS_AI_RATE:-120}"
+      EQMS_SOFFICE: "${EQMS_SOFFICE:-}"
+      PORT: "8080"
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+volumes:
+  mssql-data:
